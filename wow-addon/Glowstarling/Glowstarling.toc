@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Glowstarling
+## Notes: Sends your character's state to the Glowstarling lighting app through a tiny strip in the bottom-right corner of the screen.
+## Author: Glowstarling
+## Version: 0.4.0
+## SavedVariables: GlowstarlingDB
+
+Spells.lua
+Glowstarling.lua

@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glowstarling settings</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --dim: #8a91a3;
+    --accent: #5b8cff; --good: #3ecf8e; --bad: #ff6b6b;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--line); color: var(--dim); }
+  .pill.ok { background: #183a2c; color: var(--good); }
+  .pill.bad { background: #3d1c1f; color: var(--bad); }
+  header .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: 1fr 340px; gap: 20px; padding: 20px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .hint { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+  #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #0a0c10; border-radius: 8px;
+           border: 1px solid var(--line); overflow: hidden; user-select: none; touch-action: none;
+           background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+           background-size: 10% 10%; background-position: -1px -1px; }
+  #leds { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .dev { position: absolute; border: 1px solid rgba(255,255,255,.28); border-radius: 4px; cursor: move; }
+  .dev:hover, .dev.active { border-color: var(--accent); background: rgba(91,140,255,.08); }
+  .dev .label { position: absolute; left: 4px; top: 2px; font-size: 11px; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000;
+                white-space: nowrap; overflow: hidden; max-width: calc(100% - 8px); pointer-events: none; }
+  .dev .grip { position: absolute; right: -5px; bottom: -5px; width: 12px; height: 12px; border-radius: 3px;
+               background: var(--accent); cursor: nwse-resize; opacity: 0; }
+  .dev:hover .grip, .dev.active .grip { opacity: 1; }
+  label.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; }
+  label.row span { color: var(--text); }
+  select, input[type=number], input[type=text] { background: #0f1218; color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 6px 8px; font: inherit; }
+  select { width: 100%; }
+  input[type=number], input[type=text] { width: 110px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=color] { width: 44px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px; }
+  input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+  button { background: var(--line); color: var(--text); border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #313849; }
+  button.primary { background: var(--accent); color: #fff; }
+  .devices .item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .devices .item:first-child { border-top: 0; }
+  .devices .name { flex: 1; min-width: 0; }
+  .devices .name div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .devices .meta { color: var(--dim); font-size: 12px; }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; }
+  #error { display: none; background: #3d1c1f; color: var(--bad); padding: 10px 14px; border-radius: 8px; margin: 0 20px; }
+  .bright { display: flex; align-items: center; gap: 10px; }
+  .bright output { width: 44px; text-align: right; color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Glowstarling</h1>
+  <span id="status" class="pill">connecting…</span>
+  <span id="wowpill" class="pill" hidden></span>
+  <span class="spacer"></span>
+  <button id="lights">Turn lights off</button>
+</header>
+<div id="error"></div>
+<main>
+  <div>
+    <section>
+      <h2>Layout</h2>
+      <div id="stage"><canvas id="leds"></canvas></div>
+      <p class="hint">Drag devices to where they sit in your setup; drag the corner to resize. Effects flow across this canvas, so devices placed side by side light up like one surface.</p>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>Effect</h2>
+      <select id="effect"></select>
+      <div id="params"></div>
+      <h2 style="margin-top:16px">Brightness</h2>
+      <div class="bright"><input type="range" id="brightness" min="5" max="100" step="5"><output id="bval"></output></div>
+    </section>
+    <section>
+      <h2>World of Warcraft</h2>
+      <label class="row"><span>Read the game (needs the Glowstarling addon)</span><input type="checkbox" id="wowEnabled"></label>
+      <label class="row"><span>Switch all devices to WoW lighting while playing</span><input type="checkbox" id="wowTakeover"></label>
+    </section>
+    <section class="devices">
+      <h2>Devices</h2>
+      <div id="devices"></div>
+    </section>
+    <section>
+      <h2>Files</h2>
+      <div class="links">
+        <button data-open="config">Settings file</button>
+        <button data-open="effects">My effects folder</button>
+        <button data-open="log">Log</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const token = location.hash.slice(1);
+const $ = (id) => document.getElementById(id);
+let state = null;
+let colors = [];
+let dragging = null;
+let renderedParams = "";
+
+async function api(path, body) {
+  const opts = { headers: { "X-Token": token } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function showError(e) {
+  const box = $("error");
+  box.textContent = e ? String(e.message || e) : "";
+  box.style.display = e ? "block" : "none";
+}
+
+function debounce(fn, ms) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+const send = (path, body) => api(path, body).then(() => { showError(null); setTimeout(refresh, 1200); }).catch(showError);
+
+// ---------- header ----------
+function renderHeader() {
+  const s = $("status");
+  if (state.problem) { s.textContent = state.problem; s.className = "pill bad"; }
+  else if (!state.connected) { s.textContent = "Waiting for OpenRGB"; s.className = "pill bad"; }
+  else { s.textContent = `Connected · ${state.devices.filter(d => d.slot !== null).length} devices`; s.className = "pill ok"; }
+  const w = $("wowpill");
+  w.hidden = !state.wow.status;
+  w.textContent = state.wow.status ? `WoW: ${state.wow.status}` : "";
+  $("lights").textContent = state.lights_on ? "Turn lights off" : "Turn lights on";
+  $("lights").className = state.lights_on ? "" : "primary";
+}
+
+$("lights").onclick = () => { state.lights_on = !state.lights_on; renderHeader(); send("/api/lights", { on: state.lights_on }); };
+
+// ---------- effect and its settings ----------
+function renderEffect() {
+  const sel = $("effect");
+  if (document.activeElement !== sel) {
+    sel.replaceChildren(...state.effects.map(e => {
+      const o = document.createElement("option");
+      o.value = e.id;
+      o.textContent = e.name + (e.builtin ? "" : " (yours)") + (e.error ? " – broken" : "");
+      o.disabled = !!e.error;
+      return o;
+    }));
+    sel.value = state.effect.name;
+  }
+  // Rebuild the settings only when they changed, so an open color picker stays open.
+  const key = JSON.stringify([state.effect, (state.effects.find(e => e.id === state.effect.name) || {}).params]);
+  if (key !== renderedParams && !$("params").contains(document.activeElement)) { renderedParams = key; renderParams(); }
+  const b = $("brightness");
+  if (document.activeElement !== b) { b.value = Math.round(state.brightness * 100); $("bval").value = b.value + "%"; }
+}
+
+$("effect").onchange = (ev) => send("/api/effect", { name: ev.target.value });
+
+const pretty = (k) => k.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+
+function renderParams() {
+  const fx = state.effects.find(e => e.id === state.effect.name);
+  const box = $("params");
+  box.replaceChildren();
+  if (!fx || !fx.params) return;
+  const values = Object.assign({}, fx.params, state.effect.params || {});
+  const save = debounce(() => send("/api/params", values), 350);
+  for (const key of Object.keys(fx.params).sort()) {
+    const def = fx.params[key];
+    const row = document.createElement("label");
+    row.className = "row";
+    const name = document.createElement("span");
+    name.textContent = pretty(key);
+    let input = document.createElement("input");
+    if (typeof def === "boolean") {
+      input.type = "checkbox";
+      input.checked = !!values[key];
+      input.onchange = () => { values[key] = input.checked; save(); };
+    } else if (typeof def === "number") {
+      input.type = "number";
+      input.step = Number.isInteger(def) ? "1" : "0.05";
+      input.value = values[key];
+      input.oninput = () => {
+        const v = Number(input.value);
+        if (input.value !== "" && Number.isFinite(v)) { values[key] = Number.isInteger(def) ? Math.round(v) : v; save(); }
+      };
+    } else if (/^#[0-9a-f]{6}$/i.test(String(def))) {
+      input.type = "color";
+      input.value = values[key];
+      input.oninput = () => { values[key] = input.value; save(); };
+    } else {
+      input.type = "text";
+      input.value = values[key];
+      input.oninput = () => { values[key] = input.value; save(); };
+    }
+    row.append(name, input);
+    box.append(row);
+  }
+}
+
+const saveBrightness = debounce((v) => send("/api/brightness", { value: v / 100 }), 250);
+$("brightness").oninput = (ev) => { $("bval").value = ev.target.value + "%"; saveBrightness(Number(ev.target.value)); };
+
+// ---------- WoW ----------
+function renderWow() {
+  $("wowEnabled").checked = state.wow.enabled;
+  $("wowTakeover").checked = state.wow.takeover;
+  $("wowTakeover").disabled = !state.wow.enabled;
+}
+$("wowEnabled").onchange = (ev) => send("/api/wow", { enabled: ev.target.checked });
+$("wowTakeover").onchange = (ev) => send("/api/wow", { takeover: ev.target.checked });
+
+// ---------- devices ----------
+function deviceEdit(d, extra) {
+  return Object.assign({
+    name: d.name,
+    location: d.duplicate_name ? d.location : null,
+    config_match: d.config_match,
+    config_location: d.config_location,
+  }, extra);
+}
+
+function renderDeviceList() {
+  const box = $("devices");
+  box.replaceChildren(...state.devices.map(d => {
+    const item = document.createElement("div");
+    item.className = "item";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = d.enabled;
+    check.title = "Let Glowstarling light this device";
+    check.onchange = () => send("/api/devices", [deviceEdit(d, { enabled: check.checked })]);
+    const name = document.createElement("div");
+    name.className = "name";
+    const title = document.createElement("div");
+    title.textContent = d.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${d.kind} · ${d.leds.length || "no"} LEDs` + (d.duplicate_name ? ` · ${d.location.split(",").pop().trim()}` : "");
+    name.append(title, meta);
+    item.append(check, name);
+    return item;
+  }));
+}
+
+// ---------- layout canvas ----------
+const stage = $("stage");
+const canvas = $("leds");
+
+function renderBoxes() {
+  for (const el of [...stage.querySelectorAll(".dev")]) el.remove();
+  state.devices.forEach((d, i) => {
+    if (d.slot === null) return;
+    const el = document.createElement("div");
+    el.className = "dev";
+    el.dataset.index = i;
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = d.name;
+    const grip = document.createElement("div");
+    grip.className = "grip";
+    el.append(label, grip);
+    placeBox(el, d.rect);
+    el.addEventListener("pointerdown", (ev) => startDrag(ev, i, ev.target === grip ? "resize" : "move"));
+    stage.append(el);
+  });
+}
+
+function placeBox(el, r) {
+  el.style.left = (r.x * 100) + "%";
+  el.style.top = (r.y * 100) + "%";
+  el.style.width = (r.w * 100) + "%";
+  el.style.height = (r.h * 100) + "%";
+}
+
+const snap = (v) => Math.round(v * 100) / 100;
+
+function startDrag(ev, index, mode) {
+  ev.preventDefault();
+  const d = state.devices[index];
+  const box = stage.getBoundingClientRect();
+  const el = ev.currentTarget;
+  el.setPointerCapture(ev.pointerId);
+  el.classList.add("active");
+  dragging = { index, mode, start: { x: ev.clientX, y: ev.clientY }, rect: Object.assign({}, d.rect), box, el };
+  el.onpointermove = (e) => {
+    const dx = (e.clientX - dragging.start.x) / box.width;
+    const dy = (e.clientY - dragging.start.y) / box.height;
+    const r = Object.assign({}, dragging.rect);
+    if (mode === "move") {
+      r.x = snap(Math.min(1 - r.w, Math.max(0, r.x + dx)));
+      r.y = snap(Math.min(1 - r.h, Math.max(0, r.y + dy)));
+    } else {
+      r.w = snap(Math.min(1 - r.x, Math.max(0.03, r.w + dx)));
+      r.h = snap(Math.min(1 - r.y, Math.max(0.03, r.h + dy)));
+    }
+    d.rect = r;
+    placeBox(el, r);
+  };
+  el.onpointerup = () => {
+    el.onpointermove = el.onpointerup = null;
+    el.classList.remove("active");
+    const moved = JSON.stringify(d.rect) !== JSON.stringify(dragging.rect);
+    dragging = null;
+    if (!moved) return;
+    // Pin every other device where it is now, so they don't restack around this one.
+    const edits = [deviceEdit(d, { rect: d.rect })];
+    for (const o of state.devices) {
+      if (o !== d && o.slot !== null && !o.placed) edits.push(deviceEdit(o, { rect: o.rect }));
+    }
+    send("/api/devices", edits);
+  };
+}
+
+function drawLeds() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (state) {
+    for (const d of state.devices) {
+      if (d.slot === null) continue;
+      const c = colors[d.slot] || [];
+      const r = d.rect;
+      // LED size from how densely the device is packed.
+      const area = (r.w * w) * (r.h * h);
+      const size = Math.max(3, Math.min(14, Math.sqrt(area / Math.max(1, d.leds.length)) * 0.55));
+      d.leds.forEach(([lx, ly], i) => {
+        const [cr, cg, cb] = c[i] || [40, 44, 52];
+        const x = (r.x + lx * r.w) * w, y = (r.y + ly * r.h) * h;
+        g.fillStyle = `rgb(${cr},${cg},${cb})`;
+        g.shadowColor = g.fillStyle;
+        g.shadowBlur = size;
+        g.beginPath();
+        g.arc(x, y, size / 2, 0, Math.PI * 2);
+        g.fill();
+      });
+    }
+  }
+  requestAnimationFrame(drawLeds);
+}
+
+// ---------- refresh loops ----------
+async function refresh() {
+  if (dragging) return;
+  try {
+    const next = await api("/api/state");
+    const layoutChanged = !state || JSON.stringify(next.devices) !== JSON.stringify(state.devices);
+    state = next;
+    renderHeader();
+    renderEffect();
+    renderWow();
+    if (layoutChanged) { renderBoxes(); renderDeviceList(); }
+    showError(null);
+  } catch (e) {
+    showError("Glowstarling isn't answering. Is the tray app still running? (" + e.message + ")");
+  }
+}
+
+async function pollColors() {
+  try { colors = await api("/api/colors"); } catch (_) { /* refresh() reports problems */ }
+  setTimeout(pollColors, 100);
+}
+
+for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => send("/api/open", { what: b.dataset.open });
+
+refresh();
+setInterval(refresh, 3000);
+pollColors();
+requestAnimationFrame(drawLeds);
+</script>
+</body>
+</html>

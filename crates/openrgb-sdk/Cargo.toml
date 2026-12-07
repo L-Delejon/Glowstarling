@@ -1,0 +1,8 @@
+[package]
+name = "openrgb-sdk"
+description = "Minimal, allocation-conscious client for the OpenRGB SDK network protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

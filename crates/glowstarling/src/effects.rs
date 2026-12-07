@@ -1,0 +1,399 @@
+//! Lua effects.
+//!
+//! An effect is a Lua script that defines:
+//!
+//! ```lua
+//! effect = { name = "My Effect", static = false, params = { speed = 1.0 } }
+//! function frame(t, dt) end              -- optional, once per frame
+//! function pixel(x, y, lx, ly)           -- required, once per LED
+//!   return r, g, b                       -- 0.0 to 1.0
+//! end
+//! ```
+//!
+//! `x, y` are the LED's position on the whole canvas, `lx, ly` its position inside
+//! its own device; all four run from 0.0 to 1.0. Scripts get a sandbox with only
+//! the `math`, `string` and `table` libraries, plus the helpers in `prelude.lua`,
+//! the `params` table, `device_type`, and the `wow` table.
+
+use crate::layout::LedPos;
+use crate::wow::WowState;
+use anyhow::{Context, Result, anyhow, bail};
+use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// The longest an effect may take to load, or to draw one frame, before it is
+/// stopped: a script stuck in a loop must not freeze the lights or the app.
+const TIME_LIMIT: Duration = Duration::from_secs(1);
+
+const PRELUDE: &str = include_str!("../effects/prelude.lua");
+
+const BUILTIN: &[(&str, &str)] = &[
+    ("static", include_str!("../effects/static.lua")),
+    ("breathing", include_str!("../effects/breathing.lua")),
+    ("rainbow_wave", include_str!("../effects/rainbow_wave.lua")),
+    ("spectrum_cycle", include_str!("../effects/spectrum_cycle.lua")),
+    ("color_wave", include_str!("../effects/color_wave.lua")),
+    ("wow", include_str!("../effects/wow.lua")),
+];
+
+#[derive(Debug, Clone)]
+pub struct EffectSource {
+    pub id: String,
+    pub code: String,
+    pub builtin: bool,
+}
+
+/// Built-in effects followed by user effects from `dir`; a user effect with the
+/// same id replaces the built-in one.
+pub fn available(dir: &Path) -> Vec<EffectSource> {
+    let mut list: Vec<EffectSource> = BUILTIN
+        .iter()
+        .map(|(id, code)| EffectSource { id: id.to_string(), code: code.to_string(), builtin: true })
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut paths: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lua")))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let (Some(id), Ok(code)) = (path.file_stem().and_then(|s| s.to_str()), std::fs::read_to_string(&path))
+            else {
+                continue;
+            };
+            let src = EffectSource { id: id.to_string(), code, builtin: false };
+            match list.iter_mut().find(|e| e.id == src.id) {
+                Some(existing) => *existing = src,
+                None => list.push(src),
+            }
+        }
+    }
+    list
+}
+
+pub fn find(dir: &Path, id: &str) -> Result<EffectSource> {
+    let all = available(dir);
+    all.iter().find(|e| e.id == id).cloned().ok_or_else(|| {
+        let names: Vec<_> = all.iter().map(|e| e.id.as_str()).collect();
+        anyhow!("unknown effect {id:?}; available effects: {}", names.join(", "))
+    })
+}
+
+pub struct Effect {
+    lua: Lua,
+    frame: Option<Function>,
+    pixel: Function,
+    wow: Table,
+    /// When the script running now must stop by.
+    deadline: Rc<Cell<Instant>>,
+    pub id: String,
+    pub name: String,
+    pub is_static: bool,
+    /// The settings the effect offers, with their default values.
+    pub defaults: toml::Table,
+}
+
+impl Effect {
+    pub fn load(src: &EffectSource, params: &toml::Table) -> Result<Effect> {
+        let lua = Lua::new_with(StdLib::MATH | StdLib::STRING | StdLib::TABLE, LuaOptions::default())
+            .map_err(|e| anyhow!("starting Lua: {e}"))?;
+        let ctx = |what: &str| format!("effect {:?}: {what}", src.id);
+
+        let deadline = Rc::new(Cell::new(Instant::now() + TIME_LIMIT));
+        let limit = deadline.clone();
+        let triggers = HookTriggers { every_nth_instruction: Some(10_000), ..HookTriggers::new() };
+        lua.set_hook(triggers, move |_, _| {
+            if Instant::now() > limit.get() {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "took longer than {} s (stuck in a loop?)",
+                    TIME_LIMIT.as_secs()
+                )));
+            }
+            Ok(VmState::Continue)
+        })
+        .map_err(lua_err)?;
+
+        lua.load(PRELUDE).set_name("prelude").exec().map_err(|e| anyhow!("{}: {e}", ctx("prelude")))?;
+        let wow = lua.create_table().map_err(lua_err)?;
+        lua.globals().set("wow", &wow).map_err(lua_err)?;
+        lua.globals().set("device_type", "").map_err(lua_err)?;
+        lua.load(&src.code).set_name(src.id.as_str()).exec().map_err(|e| anyhow!("{}: {e}", ctx("loading")))?;
+
+        let globals = lua.globals();
+        let meta: Option<Table> = globals.get("effect").map_err(lua_err)?;
+        let (name, is_static, defaults) = match &meta {
+            Some(m) => (
+                m.get::<Option<String>>("name").map_err(lua_err)?.unwrap_or_else(|| src.id.clone()),
+                m.get::<Option<bool>>("static").map_err(lua_err)?.unwrap_or(false),
+                m.get::<Option<Table>>("params").map_err(lua_err)?,
+            ),
+            None => (src.id.clone(), false, None),
+        };
+
+        let merged = lua.create_table().map_err(lua_err)?;
+        let mut default_values = toml::Table::new();
+        if let Some(defaults) = &defaults {
+            for pair in defaults.pairs::<Value, Value>() {
+                let (k, v) = pair.map_err(lua_err)?;
+                if let (Value::String(key), Some(tv)) = (&k, lua_to_toml(&v)) {
+                    default_values.insert(key.to_string_lossy().to_string(), tv);
+                }
+                merged.set(k, v).map_err(lua_err)?;
+            }
+        }
+        for (key, value) in params {
+            let known = defaults.as_ref().map(|d| d.contains_key(key.as_str()).unwrap_or(false)).unwrap_or(false);
+            if !known {
+                log!("Warning: effect {:?} has no parameter {key:?}; it is ignored", src.id);
+                continue;
+            }
+            merged.set(key.as_str(), toml_to_lua(&lua, value)?).map_err(lua_err)?;
+        }
+        globals.set("params", merged).map_err(lua_err)?;
+
+        let pixel: Function = globals
+            .get::<Option<Function>>("pixel")
+            .map_err(lua_err)?
+            .with_context(|| ctx("it does not define pixel(x, y, lx, ly)"))?;
+        let frame: Option<Function> = globals.get("frame").map_err(lua_err)?;
+
+        Ok(Effect { lua, frame, pixel, wow, deadline, id: src.id.clone(), name, is_static, defaults: default_values })
+    }
+
+    /// Runs once per frame, before any `pixel` calls. The frame's time limit
+    /// covers those calls too.
+    pub fn begin_frame(&self, t: f64, dt: f64, wow: &WowState) -> Result<()> {
+        self.deadline.set(Instant::now() + TIME_LIMIT);
+        self.update_wow(wow).map_err(lua_err)?;
+        if let Some(f) = &self.frame {
+            f.call::<()>((t, dt)).map_err(|e| anyhow!("effect {:?} frame(): {e}", self.id))?;
+        }
+        Ok(())
+    }
+
+    pub fn set_device_type(&self, type_name: &str) -> Result<()> {
+        self.lua.globals().set("device_type", type_name).map_err(lua_err)
+    }
+
+    pub fn pixel(&self, p: LedPos) -> Result<[f32; 3]> {
+        let (r, g, b) = self
+            .pixel
+            .call::<(Option<f32>, Option<f32>, Option<f32>)>((p.x, p.y, p.lx, p.ly))
+            .map_err(|e| anyhow!("effect {:?} pixel(): {e}", self.id))?;
+        Ok([r.unwrap_or(0.0), g.unwrap_or(0.0), b.unwrap_or(0.0)])
+    }
+
+    fn update_wow(&self, s: &WowState) -> mlua::Result<()> {
+        let w = &self.wow;
+        w.set("active", s.active)?;
+        w.set("health", s.health)?;
+        w.set("power", s.power)?;
+        w.set("target_health", s.target_health)?;
+        w.set("in_combat", s.in_combat)?;
+        w.set("dead", s.dead)?;
+        w.set("casting", s.casting)?;
+        w.set("channeling", s.channeling)?;
+        w.set("has_target", s.has_target)?;
+        w.set("target_hostile", s.target_hostile)?;
+        w.set("resting", s.resting)?;
+        w.set("mounted", s.mounted)?;
+        w.set("class", s.class_name())?;
+        let [r, g, b] = s.class_color();
+        w.set("class_r", r)?;
+        w.set("class_g", g)?;
+        w.set("class_b", b)?;
+        w.set("cast", s.cast)?;
+        // Cast color: the class color; `spell` below tells the kind of spell.
+        let [r, g, b] = s.class_color();
+        w.set("cast_r", r)?;
+        w.set("cast_g", g)?;
+        w.set("cast_b", b)?;
+        w.set("cast_age", s.cast_flash)?;
+        w.set("spell", crate::wow::spell_style_name(s.spell))?;
+        w.set("landed", crate::wow::spell_style_name(s.landed))?;
+        let [r, g, b] = s.power_color();
+        w.set("power_r", r)?;
+        w.set("power_g", g)?;
+        w.set("power_b", b)?;
+        match s.event {
+            Some((ev, age)) => {
+                w.set("event", ev.name())?;
+                w.set("event_age", age)?;
+            }
+            None => {
+                w.set("event", Value::Nil)?;
+                w.set("event_age", Value::Nil)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lua_err(e: mlua::Error) -> anyhow::Error {
+    anyhow!("{e}")
+}
+
+/// Simple Lua values as TOML, for showing effect settings. Tables and functions are skipped.
+fn lua_to_toml(v: &Value) -> Option<toml::Value> {
+    match v {
+        Value::Boolean(b) => Some(toml::Value::Boolean(*b)),
+        Value::Integer(i) => Some(toml::Value::Integer(*i)),
+        Value::Number(n) => Some(toml::Value::Float(*n)),
+        Value::String(s) => Some(toml::Value::String(s.to_string_lossy().to_string())),
+        _ => None,
+    }
+}
+
+fn toml_to_lua(lua: &Lua, v: &toml::Value) -> Result<Value> {
+    Ok(match v {
+        toml::Value::String(s) => Value::String(lua.create_string(s).map_err(lua_err)?),
+        toml::Value::Integer(i) => Value::Integer(*i),
+        toml::Value::Float(f) => Value::Number(*f),
+        toml::Value::Boolean(b) => Value::Boolean(*b),
+        other => bail!("unsupported effect parameter value {other}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The addon's spell lists, run outside the game: spells get the kinds the
+    /// lights are made for, and the ids agree with the app's.
+    #[test]
+    fn wow_addon_sorts_spells_by_kind() {
+        let lua = Lua::new();
+        lua.load(include_str!("../../../wow-addon/Glowstarling/Spells.lua")).set_name("Spells.lua").exec().unwrap();
+        let spells: Table = lua.globals().get("GlowstarlingSpells").unwrap();
+        let kind: mlua::Function = spells.get("kind").unwrap();
+        let of = |name: &str, class: &str| kind.call::<Option<String>>((name, class)).unwrap();
+        let cases = [
+            ("Immolate", "WARLOCK", Some("fire")),
+            ("Drain Life", "WARLOCK", Some("drain")),
+            ("Curse of Agony", "WARLOCK", Some("shadow")),
+            ("Bane of Havoc", "WARLOCK", Some("shadow")),
+            ("Death Coil", "WARLOCK", Some("shadow")),
+            ("Summon Felhunter", "WARLOCK", Some("fel")),
+            ("Moonfire", "DRUID", Some("arcane")),
+            ("Starfire", "DRUID", Some("arcane")),
+            ("Rip", "DRUID", Some("blood")),
+            ("Healing Touch", "DRUID", Some("nature")),
+            ("Fireball", "MAGE", Some("fire")),
+            ("Frostbolt", "MAGE", Some("frost")),
+            ("Frostfire Bolt", "MAGE", Some("fire")),
+            ("Mortal Strike", "WARRIOR", Some("physical")),
+            ("Thunder Clap", "WARRIOR", Some("lightning")),
+            ("Victory Rush", "WARRIOR", Some("blood")),
+            ("Lightning Bolt", "SHAMAN", Some("lightning")),
+            ("Riptide", "SHAMAN", Some("water")),
+            ("Healing Wave", "SHAMAN", Some("water")),
+            ("Deadly Poison", "ROGUE", Some("plague")),
+            ("Shank", "ROGUE", Some("physical")),
+            ("Mind Flay", "PRIEST", Some("shadow")),
+            ("Penance", "PRIEST", Some("holy")),
+            ("Flash of Light", "PALADIN", Some("holy")),
+            ("Holy Strike", "PALADIN", Some("holy")),
+            ("Aimed Shot", "HUNTER", Some("physical")),
+            ("Serpent Sting", "HUNTER", Some("plague")),
+            ("Arcane Shot", "HUNTER", Some("arcane")),
+            // Repeating attacks never light up, not even with the class default.
+            ("Auto Shot", "HUNTER", None),
+            ("Shoot", "WARLOCK", None),
+            // Not listed: words decide, a word's start only.
+            ("Brand New Icebolt", "MAGE", Some("frost")),
+            ("Seal of Something New", "PALADIN", Some("holy")),
+            ("Blessing of Kings", "PRIEST", Some("holy")),
+            ("Some Strange Spell", "WARRIOR", Some("physical")),
+            ("Some Strange Spell", "WARLOCK", None),
+            ("Hearthstone", "WARLOCK", None),
+        ];
+        for (name, class, want) in cases {
+            assert_eq!(of(name, class).as_deref(), want, "{name} for a {class}");
+        }
+        // Only the class default: the addon skips these out of combat.
+        let guess = |name: &str, class: &str| kind.call::<(Option<String>, Option<bool>)>((name, class)).unwrap();
+        assert_eq!(guess("Hearthstone", "WARRIOR"), (Some("physical".into()), Some(true)));
+        assert_eq!(guess("Mortal Strike", "WARRIOR"), (Some("physical".into()), None));
+        let ignored: mlua::Function = spells.get("ignored").unwrap();
+        assert!(ignored.call::<bool>("Auto Shot").unwrap() && !ignored.call::<bool>("Aimed Shot").unwrap());
+        // Every kind the addon sends is one the app knows, under the same id.
+        let styles: Table = spells.get("STYLES").unwrap();
+        for pair in styles.pairs::<String, u8>() {
+            let (name, id) = pair.unwrap();
+            assert_eq!(crate::wow::spell_style_name(id), Some(name.as_str()), "style id {id}");
+        }
+    }
+
+    #[test]
+    fn effects_stuck_in_a_loop_are_stopped() {
+        let src = |code: &str| EffectSource { id: "stuck".into(), code: code.into(), builtin: false };
+        let err = Effect::load(&src("while true do end"), &toml::Table::new()).err().unwrap();
+        assert!(format!("{err:#}").contains("took longer"), "{err:#}");
+        let fx = Effect::load(&src("function pixel() while true do end end"), &toml::Table::new()).unwrap();
+        fx.begin_frame(0.0, 0.0, &WowState::default()).unwrap();
+        let p = LedPos { x: 0.0, y: 0.0, lx: 0.0, ly: 0.0 };
+        assert!(fx.pixel(p).is_err());
+    }
+
+    #[test]
+    fn wow_addon_compiles() {
+        let lua = Lua::new();
+        lua.load(include_str!("../../../wow-addon/Glowstarling/Glowstarling.lua"))
+            .set_name("Glowstarling.lua")
+            .into_function()
+            .expect("the WoW addon has a syntax error");
+    }
+
+    fn pos(x: f32) -> LedPos {
+        LedPos { x, y: 0.5, lx: x, ly: 0.5 }
+    }
+
+    #[test]
+    fn every_builtin_effect_loads_and_renders() {
+        let dir = Path::new("does-not-exist");
+        for src in available(dir) {
+            let fx = Effect::load(&src, &toml::Table::new()).unwrap();
+            for active in [false, true] {
+                let wow = WowState { active, health: 0.2, ..WowState::default() };
+                fx.begin_frame(1.5, 0.033, &wow).unwrap();
+                for dt in ["keyboard", "led strip"] {
+                    fx.set_device_type(dt).unwrap();
+                    for i in 0..10 {
+                        let c = fx.pixel(pos(i as f32 / 10.0)).unwrap();
+                        assert!(c.iter().all(|v| v.is_finite()), "{} gave {c:?}", src.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn config_params_override_defaults() {
+        let src = find(Path::new("none"), "static").unwrap();
+        let mut params = toml::Table::new();
+        params.insert("color".into(), toml::Value::String("#00ff00".into()));
+        let fx = Effect::load(&src, &params).unwrap();
+        assert!(fx.is_static);
+        fx.begin_frame(0.0, 0.0, &WowState::default()).unwrap();
+        let [r, g, b] = fx.pixel(pos(0.5)).unwrap();
+        assert!(r < 0.01 && g > 0.99 && b < 0.01);
+    }
+
+    #[test]
+    fn sandbox_has_no_io_or_os() {
+        let src = EffectSource {
+            id: "evil".into(),
+            code: "function pixel() return (io == nil and os == nil) and 1 or 0, \
+                   (require == nil and dofile == nil) and 1 or 0, \
+                   (loadfile == nil and load == nil) and 1 or 0 end"
+                .into(),
+            builtin: false,
+        };
+        let fx = Effect::load(&src, &toml::Table::new()).unwrap();
+        assert_eq!(fx.pixel(pos(0.0)).unwrap(), [1.0, 1.0, 1.0]);
+    }
+}
