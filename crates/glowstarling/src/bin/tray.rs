@@ -19,7 +19,7 @@ mod tray {
     use glowstarling::engine::{self, Control, Status};
     use glowstarling::system::{self, InstanceLock, wide};
     use glowstarling::settings::Server;
-    use glowstarling::{config_edit, effects, log};
+    use glowstarling::{config_edit, effects, install, log};
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -39,7 +39,7 @@ mod tray {
     const WM_TRAY: u32 = WM_APP + 1;
     /// Sent by a second copy of the tray app: open the settings page.
     const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
-    const CLASS_NAME: &str = "GlowstarlingTray";
+    const CLASS_NAME: &str = install::TRAY_WINDOW_CLASS;
     const TIMER_STATUS: usize = 1;
 
     const ID_OFF: usize = 2;
@@ -88,6 +88,11 @@ mod tray {
 
     pub fn main() {
         system::make_dpi_aware();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|a| a == "--uninstall") {
+            uninstall(args.iter().any(|a| a == "--quiet"));
+            return;
+        }
         let Some(_lock) = InstanceLock::acquire() else {
             // Starting Glowstarling again (from the Start menu, say) opens the running one's settings.
             let hwnd = unsafe { FindWindowW(wide(CLASS_NAME).as_ptr(), std::ptr::null()) };
@@ -489,6 +494,48 @@ mod tray {
             system::open_url(&url);
         }
         Ok(())
+    }
+
+    /// Removes Glowstarling (Installed apps runs this). `quiet`: no questions,
+    /// and settings are kept.
+    fn uninstall(quiet: bool) {
+        let ask = |text: &str, flags: u32| unsafe {
+            MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Remove Glowstarling").as_ptr(), flags)
+        };
+        if !quiet
+            && ask(
+                "Remove Glowstarling from this PC?
+
+Your lights go back to OpenRGB, which stays installed.",
+                MB_YESNO | MB_ICONQUESTION,
+            ) != IDYES
+        {
+            return;
+        }
+        let delete_settings = !quiet
+            && ask(
+                &format!(
+                    "Also delete your Glowstarling settings and your own effects?
+
+{}
+
+Choose No to keep them for                      a later install.",
+                    config::app_dir().display()
+                ),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            ) == IDYES;
+        match install::uninstall(delete_settings) {
+            Ok(()) if !quiet => {
+                ask("Glowstarling is removed.", MB_OK | MB_ICONINFORMATION);
+            }
+            Ok(()) => {}
+            Err(e) if !quiet => {
+                ask(&format!("Glowstarling could not be removed completely:
+
+{e:#}"), MB_OK | MB_ICONWARNING);
+            }
+            Err(_) => std::process::exit(1),
+        }
     }
 
     fn message(text: &str) {

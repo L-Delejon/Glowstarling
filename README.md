@@ -23,10 +23,17 @@ The tray app is a 1.3 MB executable. The settings page runs in your browser only
    start OpenRGB yourself and click **Start Server** in its **SDK Server** tab.)
 2. Turn off other RGB apps (SignalRGB, iCUE, Armoury Crate, G HUB lighting),
    including their background services. They fight over the same devices.
-3. Build Glowstarling (see below), then run
-   `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`. It installs
-   Glowstarling in `%LOCALAPPDATA%\Programs\Glowstarling`, starts it in the notification
-   area, and sets it to start with Windows.
+3. Run **Glowstarling-Setup.exe**. It installs Glowstarling for you only (no
+   administrator rights) in `%LOCALAPPDATA%\Programs\Glowstarling`, adds it to the
+   Start menu, starts it in the notification area and sets it to start with
+   Windows. If WoW Forever is installed, it offers to add the WoW addon too, and
+   it tells you if OpenRGB isn't running yet. Run a newer setup to update; your
+   settings stay. To remove Glowstarling, use **Settings > Apps > Installed apps**.
+
+   For scripts: `Glowstarling-Setup.exe --quiet` installs without asking.
+
+Windows may warn that the setup is from an unknown publisher, as it isn't
+code-signed: choose **More info > Run anyway**.
 
 Click the tray icon to open the **settings page**: drag your devices into place on
 the layout canvas (with a live preview of every LED), pick the effect and its
@@ -122,8 +129,8 @@ Effects run in a sandbox: no file, network or system access.
 
 Glowstarling is made for WoW Forever.
 
-1. Run `glowstarling install-addon` (or copy `wow-addon/Glowstarling` into
-   `World of Warcraft\_forever_\Interface\AddOns`).
+1. Let the setup add the addon, or run `glowstarling install-addon` later (or copy
+   `wow-addon/Glowstarling` into `World of Warcraft\_forever_\Interface\AddOns`).
 2. That's it: while WoW is in front, every device switches to the WoW effect, and
    your normal effect comes back when you leave the game. Set `takeover = false`
    under `[wow]` to turn that off, and use the `wow` effect only where you choose.
@@ -177,6 +184,13 @@ Needs Rust and the Visual Studio C++ build tools.
 ```
 cargo build --release
 cargo test
+```
+
+To build the installer, `dist\Glowstarling-Setup-<version>.exe`, which holds the
+programs and the WoW addon:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 ## License

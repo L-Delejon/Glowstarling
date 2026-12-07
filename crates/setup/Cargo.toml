@@ -1,0 +1,23 @@
+[package]
+name = "glowstarling-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Glowstarling's installer: one program that holds and installs the others"
+
+# Built by scripts/build-installer.ps1, which builds the programs it holds first.
+[[bin]]
+name = "glowstarling-setup"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+glowstarling = { path = "../glowstarling" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

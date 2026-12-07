@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use glowstarling::{config, effects, engine, system, wow};
+use glowstarling::{config, effects, engine, install, system, wow};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,7 @@ enum Command {
     },
     /// Copy the Glowstarling addon into WoW Forever's AddOns folder
     InstallAddon {
-        /// World of Warcraft folder (default: C:\Program Files (x86)\World of Warcraft)
+        /// World of Warcraft folder (default: found from the Battle.net install)
         #[arg(long)]
         wow_dir: Option<PathBuf>,
     },
@@ -78,9 +78,7 @@ fn real_main() -> Result<()> {
         Command::Devices => list_devices(&config_path),
         Command::Effects => list_effects(&effects_dir),
         Command::WowStatus => wow_status(),
-        Command::InstallAddon { wow_dir } => install_addon(
-            &wow_dir.unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\World of Warcraft")),
-        ),
+        Command::InstallAddon { wow_dir } => install_addon(wow_dir),
     }
 }
 
@@ -168,29 +166,12 @@ fn wow_status() -> Result<()> {
     }
 }
 
-const ADDON_FILES: &[(&str, &str)] = &[
-    ("Glowstarling.toc", include_str!("../../../wow-addon/Glowstarling/Glowstarling.toc")),
-    ("Spells.lua", include_str!("../../../wow-addon/Glowstarling/Spells.lua")),
-    ("Glowstarling.lua", include_str!("../../../wow-addon/Glowstarling/Glowstarling.lua")),
-];
-
 /// The addon is made for WoW Forever, which lives in `_forever_`.
-fn install_addon(wow_dir: &Path) -> Result<()> {
-    let addons = wow_dir.join("_forever_").join("Interface").join("AddOns");
-    if !addons.parent().is_some_and(Path::is_dir) {
-        bail!("no WoW Forever in {}; pass your WoW folder with --wow-dir", wow_dir.display());
-    }
-    let target = addons.join("Glowstarling");
-    // The addon used to be called RGBForge; two strips in the corner would clash.
-    let old = addons.join("RGBForge");
-    if old.is_dir() {
-        std::fs::remove_dir_all(&old).with_context(|| format!("removing the old addon {}", old.display()))?;
-        println!("Removed the old RGBForge addon.");
-    }
-    std::fs::create_dir_all(&target).with_context(|| format!("creating {}", target.display()))?;
-    for (file, text) in ADDON_FILES {
-        std::fs::write(target.join(file), text).with_context(|| format!("writing into {}", target.display()))?;
-    }
+fn install_addon(wow_dir: Option<PathBuf>) -> Result<()> {
+    let Some(wow_dir) = wow_dir.or_else(install::find_wow_dir) else {
+        bail!("no WoW Forever found; pass your World of Warcraft folder with --wow-dir");
+    };
+    let target = install::install_addon(&wow_dir)?;
     println!("Installed: {}", target.display());
     println!("Restart WoW or type /reload, and make sure Glowstarling is enabled in the AddOns list.");
     Ok(())

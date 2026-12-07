@@ -176,6 +176,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glowstarling-setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glowstarling",
+ "windows-sys",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
