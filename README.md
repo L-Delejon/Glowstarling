@@ -1,5 +1,7 @@
 # Glowstarling
 
+![Glowstarling: effects on a real setup, the live preview, the effect generator and World of Warcraft spells lighting up the PC](docs/showcase.gif)
+
 A lightweight, open-source RGB lighting engine for Windows. No ads, no account,
 no browser engine running in the background.
 
@@ -150,6 +152,8 @@ from them and shows it on your devices right away. Press **Keep it** to add the 
 you like to your effects, under a name you choose. It's an ordinary Lua file in
 your effects folder: change its colors and speed in the settings page, or open it
 and tinker.
+
+![The effect generator: random colors and patterns, previewed live on every device](docs/generator.gif)
 
 ### Writing effects
 
