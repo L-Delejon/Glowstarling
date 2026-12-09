@@ -43,6 +43,9 @@
   input[type=number], input[type=text] { width: 110px; }
   input[type=range] { width: 100%; accent-color: var(--accent); }
   input[type=color] { width: 44px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px; }
+  .color { display: inline-flex; gap: 6px; align-items: center; }
+  input[type=text].hex { width: 82px; font-family: Consolas, monospace; text-transform: lowercase; }
+  input.bad { border-color: var(--bad); }
   input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
   button { background: var(--line); color: var(--text); border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
   button:hover { background: #313849; }
@@ -52,10 +55,25 @@
   .devices .name { flex: 1; min-width: 0; }
   .devices .name div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .devices .meta { color: var(--dim); font-size: 12px; }
+  .devices .tune { display: none; padding: 4px 0 10px 26px; }
+  .devices .tune.open { display: block; }
+  .devices .tune label { display: grid; grid-template-columns: 74px 1fr 40px; align-items: center; gap: 8px; margin: 2px 0; font-size: 12px; }
+  .devices .tune output { color: var(--dim); text-align: right; }
+  button.small { padding: 3px 8px; font-size: 12px; }
   .links { display: flex; gap: 8px; flex-wrap: wrap; }
   #error { display: none; background: #3d1c1f; color: var(--bad); padding: 10px 14px; border-radius: 8px; margin: 0 20px; }
   .bright { display: flex; align-items: center; gap: 10px; }
   .bright output { width: 44px; text-align: right; color: var(--dim); }
+  #genColors { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  #genColors .swatch { position: relative; }
+  #genColors .swatch input[type=color] { width: 46px; height: 46px; padding: 3px; cursor: pointer; }
+  #genColors .swatch button { position: absolute; right: -6px; top: -6px; width: 18px; height: 18px; padding: 0;
+                              border-radius: 99px; font-size: 11px; line-height: 18px; display: none; }
+  #genColors .swatch:hover button { display: block; }
+  #genColors .add { width: 46px; height: 46px; font-size: 20px; padding: 0; }
+  #genResult { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  #genResult .now { margin: 0 0 8px; }
+  #genResult input[type=text] { flex: 1; width: auto; }
 </style>
 </head>
 <body>
@@ -77,6 +95,15 @@
   </div>
   <div>
     <section>
+      <h2>Profile</h2>
+      <select id="profile"></select>
+      <div class="links" style="margin-top:8px">
+        <button id="saveProfile">Save as profile…</button>
+        <button id="deleteProfile">Delete profile</button>
+      </div>
+      <p class="hint">A profile keeps an effect, its settings and a brightness. While one is picked, changes below go to it.</p>
+    </section>
+    <section>
       <h2>Effect</h2>
       <select id="effect"></select>
       <div id="params"></div>
@@ -84,9 +111,27 @@
       <div class="bright"><input type="range" id="brightness" min="5" max="100" step="5"><output id="bval"></output></div>
     </section>
     <section>
+      <h2>Create an effect</h2>
+      <div id="genColors"></div>
+      <label class="row"><span>Pattern</span><select id="genPattern" style="width:auto"></select></label>
+      <div class="links">
+        <button id="generate" class="primary">Generate</button>
+        <button id="genShuffle">Random colors</button>
+      </div>
+      <div id="genResult">
+        <p class="now">Now showing: <b id="genName"></b>. Not quite? Press Generate again for another take.</p>
+        <div class="links"><input type="text" id="genKeepName" maxlength="40"><button id="genKeep">Keep it</button></div>
+      </div>
+      <p class="hint">Pick your favorite colors and a pattern; every Generate makes a new effect from them. Keep the ones you like: they join the effect list, where you can still change their colors and speed.</p>
+    </section>
+    <section>
       <h2>World of Warcraft</h2>
       <label class="row"><span>Read the game (needs the Glowstarling addon)</span><input type="checkbox" id="wowEnabled"></label>
       <label class="row"><span>Switch all devices to WoW lighting while playing</span><input type="checkbox" id="wowTakeover"></label>
+      <label class="row"><span>Settings for</span><select id="wowClass" style="width:auto"></select></label>
+      <div id="wowParams"></div>
+      <div class="links"><button id="wowReset" class="small">Use the settings for all classes</button></div>
+      <p class="hint">Pick a class to give it its own look; it applies to every character of that class.</p>
     </section>
     <section class="devices">
       <h2>Devices</h2>
@@ -110,6 +155,7 @@ let state = null;
 let colors = [];
 let dragging = null;
 let renderedParams = "";
+let listStale = false;
 
 async function api(path, body) {
   const opts = { headers: { "X-Token": token } };
@@ -159,7 +205,7 @@ function renderEffect() {
     sel.replaceChildren(...state.effects.map(e => {
       const o = document.createElement("option");
       o.value = e.id;
-      o.textContent = e.name + (e.builtin ? "" : " (yours)") + (e.error ? " – broken" : "");
+      o.textContent = e.name + (e.builtin ? "" : e.id === "generated" ? " (generated, not kept)" : " (yours)") + (e.error ? " – broken" : "");
       o.disabled = !!e.error;
       return o;
     }));
@@ -182,19 +228,50 @@ function renderParams() {
   box.replaceChildren();
   if (!fx || !fx.params) return;
   const values = Object.assign({}, fx.params, state.effect.params || {});
-  const save = debounce(() => send("/api/params", values), 350);
-  for (const key of Object.keys(fx.params).sort()) {
-    const def = fx.params[key];
+  paramRows(box, fx.params, values, debounce(() => send("/api/params", values), 350));
+}
+
+const isColor = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
+
+// A color picker with the hex code beside it; either one can be changed.
+function colorInput(value, onchange) {
+  const wrap = document.createElement("span");
+  wrap.className = "color";
+  const pick = document.createElement("input");
+  pick.type = "color";
+  pick.value = value;
+  const hex = document.createElement("input");
+  hex.type = "text";
+  hex.className = "hex";
+  hex.value = value;
+  hex.maxLength = 7;
+  hex.spellcheck = false;
+  pick.oninput = () => { hex.value = pick.value; onchange(pick.value); };
+  hex.oninput = () => {
+    const v = hex.value.startsWith("#") ? hex.value : "#" + hex.value;
+    hex.classList.toggle("bad", !isColor(v));
+    if (isColor(v)) { pick.value = v.toLowerCase(); onchange(v.toLowerCase()); }
+  };
+  wrap.append(pick, hex);
+  return wrap;
+}
+
+// One row per setting in `defaults`, editing `values` and calling `save` on change.
+function paramRows(box, defaults, values, save) {
+  for (const key of Object.keys(defaults).sort()) {
+    const def = defaults[key];
     const row = document.createElement("label");
     row.className = "row";
     const name = document.createElement("span");
     name.textContent = pretty(key);
-    let input = document.createElement("input");
+    let input;
     if (typeof def === "boolean") {
+      input = document.createElement("input");
       input.type = "checkbox";
       input.checked = !!values[key];
       input.onchange = () => { values[key] = input.checked; save(); };
     } else if (typeof def === "number") {
+      input = document.createElement("input");
       input.type = "number";
       input.step = Number.isInteger(def) ? "1" : "0.05";
       input.value = values[key];
@@ -202,11 +279,10 @@ function renderParams() {
         const v = Number(input.value);
         if (input.value !== "" && Number.isFinite(v)) { values[key] = Number.isInteger(def) ? Math.round(v) : v; save(); }
       };
-    } else if (/^#[0-9a-f]{6}$/i.test(String(def))) {
-      input.type = "color";
-      input.value = values[key];
-      input.oninput = () => { values[key] = input.value; save(); };
+    } else if (isColor(def)) {
+      input = colorInput(isColor(values[key]) ? values[key] : def, (v) => { values[key] = v; save(); });
     } else {
+      input = document.createElement("input");
       input.type = "text";
       input.value = values[key];
       input.oninput = () => { values[key] = input.value; save(); };
@@ -219,12 +295,157 @@ function renderParams() {
 const saveBrightness = debounce((v) => send("/api/brightness", { value: v / 100 }), 250);
 $("brightness").oninput = (ev) => { $("bval").value = ev.target.value + "%"; saveBrightness(Number(ev.target.value)); };
 
+// ---------- profiles ----------
+function renderProfiles() {
+  const sel = $("profile");
+  if (document.activeElement === sel) return;
+  const opts = [["", "Main settings"], ...state.profiles.map(p => [p, p])];
+  sel.replaceChildren(...opts.map(([v, text]) => {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = text;
+    return o;
+  }));
+  sel.value = state.profile || "";
+  $("deleteProfile").disabled = !state.profile;
+}
+$("profile").onchange = (ev) => send("/api/profile", { action: "use", name: ev.target.value });
+$("saveProfile").onclick = () => {
+  const name = prompt("Name for this profile (an existing name is replaced):", state.profile || "");
+  if (name && name.trim()) send("/api/profile", { action: "save", name: name.trim() });
+};
+$("deleteProfile").onclick = () => {
+  if (state.profile && confirm(`Delete the profile "${state.profile}"?`)) send("/api/profile", { action: "delete", name: state.profile });
+};
+
+// ---------- effect generator ----------
+const gen = { colors: ["#ff2d75", "#ffb000", "#00c8ff"], last: null };
+const MAX_GEN_COLORS = 5;
+
+function renderGenColors() {
+  const box = $("genColors");
+  box.replaceChildren(...gen.colors.map((c, i) => {
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    const pick = document.createElement("input");
+    pick.type = "color";
+    pick.value = c;
+    pick.title = "Change this color";
+    pick.oninput = () => { gen.colors[i] = pick.value; };
+    const del = document.createElement("button");
+    del.textContent = "×";
+    del.title = "Remove this color";
+    del.hidden = gen.colors.length === 1;
+    del.onclick = () => { gen.colors.splice(i, 1); renderGenColors(); };
+    sw.append(pick, del);
+    return sw;
+  }));
+  if (gen.colors.length < MAX_GEN_COLORS) {
+    const add = document.createElement("button");
+    add.className = "add";
+    add.textContent = "+";
+    add.title = "Add a color";
+    add.onclick = () => { gen.colors.push(randomColor()); renderGenColors(); };
+    box.append(add);
+  }
+}
+
+// A bright, saturated color: what looks good on LEDs.
+function randomColor() {
+  const h = Math.random() * 360, s = 0.75 + Math.random() * 0.25;
+  const f = (n) => { const k = (n + h / 60) % 6; return 1 - s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return "#" + [f(5), f(3), f(1)].map(v => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+}
+
+function renderGenPatterns() {
+  const sel = $("genPattern");
+  if (sel.options.length || !state.patterns) return;
+  sel.replaceChildren(...state.patterns.map(p => {
+    const o = document.createElement("option");
+    o.value = p.id; o.textContent = p.name;
+    return o;
+  }));
+}
+
+$("genShuffle").onclick = () => {
+  const n = 2 + Math.floor(Math.random() * 3);
+  gen.colors = Array.from({ length: n }, randomColor);
+  renderGenColors();
+};
+
+$("generate").onclick = async () => {
+  const recipe = { colors: gen.colors.slice(), pattern: $("genPattern").value, seed: 0 };
+  try {
+    const r = await api("/api/generate", recipe);
+    recipe.seed = r.seed;
+    gen.last = recipe;
+    $("genName").textContent = r.name;
+    $("genKeepName").value = r.name;
+    $("genResult").style.display = "block";
+    showError(null);
+    setTimeout(refresh, 600);
+  } catch (e) { showError(e); }
+};
+
+$("genKeep").onclick = async () => {
+  if (!gen.last) return;
+  try {
+    await api("/api/keep_generated", { recipe: gen.last, name: $("genKeepName").value });
+    gen.last = null;
+    $("genResult").style.display = "none";
+    showError(null);
+    setTimeout(refresh, 600);
+  } catch (e) { showError(e); }
+};
+
+renderGenColors();
+
 // ---------- WoW ----------
 function renderWow() {
   $("wowEnabled").checked = state.wow.enabled;
   $("wowTakeover").checked = state.wow.takeover;
   $("wowTakeover").disabled = !state.wow.enabled;
+  renderWowParams();
 }
+const CLASSES = ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
+  "death_knight", "monk", "demon_hunter", "evoker"];
+let wowPick = null; // class picked in the list; null until the page first loads
+let renderedWow = "";
+
+function renderWowParams() {
+  const sel = $("wowClass");
+  if (wowPick === null) wowPick = state.wow.class || "";
+  if (document.activeElement !== sel) {
+    sel.replaceChildren(...[["", "All classes"], ...CLASSES.map(c => [c, pretty(c) + (state.wow.classes[c] ? " *" : "")])].map(([v, t]) => {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = t + (v && v === state.wow.class ? " (playing)" : "");
+      return o;
+    }));
+    sel.value = wowPick;
+  }
+  const fx = state.effects.find(e => e.id === "wow");
+  const key = JSON.stringify([wowPick, state.wow.params, state.wow.classes, fx && fx.params]);
+  const box = $("wowParams");
+  $("wowReset").hidden = !wowPick || !state.wow.classes[wowPick];
+  if (key === renderedWow || box.contains(document.activeElement)) return;
+  renderedWow = key;
+  box.replaceChildren();
+  if (!fx || !fx.params) return;
+  const main = Object.assign({}, fx.params, state.wow.params || {});
+  const own = wowPick ? Object.assign({}, state.wow.classes[wowPick] || {}) : null;
+  const values = Object.assign({}, main, own || {});
+  const pick = wowPick;
+  const save = debounce(() => {
+    if (!pick) return send("/api/wow_params", { class: "", params: values });
+    // A class keeps only what differs from the settings for all classes.
+    const diff = {};
+    for (const k of Object.keys(values)) if (values[k] !== main[k]) diff[k] = values[k];
+    send("/api/wow_params", { class: pick, params: diff });
+  }, 400);
+  paramRows(box, fx.params, values, save);
+}
+$("wowClass").onchange = (ev) => { wowPick = ev.target.value; renderedWow = ""; renderWowParams(); };
+$("wowReset").onclick = () => { if (wowPick) send("/api/wow_params", { class: wowPick, params: {} }); };
+
 $("wowEnabled").onchange = (ev) => send("/api/wow", { enabled: ev.target.checked });
 $("wowTakeover").onchange = (ev) => send("/api/wow", { takeover: ev.target.checked });
 
@@ -238,9 +459,48 @@ function deviceEdit(d, extra) {
   }, extra);
 }
 
+const tuneOpen = new Set();
+
+// Brightness and color balance sliders for one device. Moving one shows white on
+// the device for a moment, which is the easiest color to judge.
+function tunePanel(d) {
+  const panel = document.createElement("div");
+  const key = d.name + "|" + d.location;
+  panel.className = "tune" + (tuneOpen.has(key) ? " open" : "");
+  const values = { brightness: d.brightness, red: d.balance[0], green: d.balance[1], blue: d.balance[2] };
+  const save = debounce(() => send("/api/devices", [deviceEdit(d, {
+    brightness: values.brightness, balance: [values.red, values.green, values.blue],
+  })]), 400);
+  let lastWhite = 0;
+  for (const [k, text] of [["brightness", "Brightness"], ["red", "Red"], ["green", "Green"], ["blue", "Blue"]]) {
+    const row = document.createElement("label");
+    const name = document.createElement("span");
+    name.textContent = text;
+    const range = document.createElement("input");
+    range.type = "range"; range.min = "0"; range.max = "100"; range.step = "1";
+    range.value = Math.round(values[k] * 100);
+    const out = document.createElement("output");
+    out.value = range.value + "%";
+    range.oninput = () => {
+      values[k] = Number(range.value) / 100;
+      out.value = range.value + "%";
+      const now = Date.now();
+      if (d.slot !== null && k !== "brightness" && now - lastWhite > 1000) { lastWhite = now; api("/api/test_white", { slot: d.slot }).catch(() => {}); }
+      save();
+    };
+    row.append(name, range, out);
+    panel.append(row);
+  }
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = "Moving a color slider shows white on the device for a few seconds. If white looks blue, lower blue.";
+  panel.append(hint);
+  return { panel, key };
+}
+
 function renderDeviceList() {
   const box = $("devices");
-  box.replaceChildren(...state.devices.map(d => {
+  box.replaceChildren(...state.devices.flatMap(d => {
     const item = document.createElement("div");
     item.className = "item";
     const check = document.createElement("input");
@@ -257,7 +517,18 @@ function renderDeviceList() {
     meta.textContent = `${d.kind} · ${d.leds.length || "no"} LEDs` + (d.duplicate_name ? ` · ${d.location.split(",").pop().trim()}` : "");
     name.append(title, meta);
     item.append(check, name);
-    return item;
+    if (d.slot === null) return [item];
+    const { panel, key } = tunePanel(d);
+    const adjust = document.createElement("button");
+    adjust.className = "small";
+    adjust.textContent = "Adjust";
+    adjust.title = "Brightness and color balance for this device";
+    adjust.onclick = () => {
+      panel.classList.toggle("open");
+      if (panel.classList.contains("open")) tuneOpen.add(key); else tuneOpen.delete(key);
+    };
+    item.append(adjust);
+    return [item, panel];
   }));
 }
 
@@ -371,9 +642,13 @@ async function refresh() {
     const layoutChanged = !state || JSON.stringify(next.devices) !== JSON.stringify(state.devices);
     state = next;
     renderHeader();
+    renderProfiles();
     renderEffect();
+    renderGenPatterns();
     renderWow();
-    if (layoutChanged) { renderBoxes(); renderDeviceList(); }
+    if (layoutChanged) { renderBoxes(); listStale = true; }
+    // Don't rebuild the list under a slider that is being moved.
+    if (listStale && !$("devices").contains(document.activeElement)) { listStale = false; renderDeviceList(); }
     showError(null);
   } catch (e) {
     showError("Glowstarling isn't answering. Is the tray app still running? (" + e.message + ")");

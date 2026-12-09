@@ -162,7 +162,7 @@ checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "glowstarling"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "glowstarling-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "glowstarling",
@@ -311,7 +311,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openrgb-sdk"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "parking_lot"

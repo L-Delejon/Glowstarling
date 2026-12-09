@@ -35,6 +35,8 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
+    /// Ask GitHub whether a newer Glowstarling is out
+    CheckUpdate,
     /// Copy the Glowstarling addon into WoW Forever's AddOns folder
     InstallAddon {
         /// World of Warcraft folder (default: found from the Battle.net install)
@@ -79,6 +81,13 @@ fn real_main() -> Result<()> {
         Command::Effects => list_effects(&effects_dir),
         Command::WowStatus => wow_status(),
         Command::InstallAddon { wow_dir } => install_addon(wow_dir),
+        Command::CheckUpdate => {
+            match glowstarling::update::check(glowstarling::install::VERSION)? {
+                Some(u) => println!("Glowstarling {} is out (you have {}): {}", u.version, glowstarling::install::VERSION, u.page),
+                None => println!("You have the latest Glowstarling ({}).", glowstarling::install::VERSION),
+            }
+            Ok(())
+        }
     }
 }
 

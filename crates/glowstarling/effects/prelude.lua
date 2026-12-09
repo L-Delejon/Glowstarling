@@ -56,3 +56,32 @@ function color(hex)
   end
   return c[1], c[2], c[3]
 end
+
+-- A steady pseudo-random number in 0..1 for any number (same input, same output).
+function hash(n)
+  return (sin(n * 12.9898 + 78.233) * 43758.5453) % 1
+end
+
+-- Same, for a point: handy to give each LED its own random value.
+function hash2(x, y)
+  return hash(x * 157.31 + y * 311.7)
+end
+
+-- Smooth random hills, 0..1: neighbouring points get similar values. Scale x and y
+-- up for smaller hills, and add time to one of them to make it move.
+function noise(x, y)
+  local ix, iy = floor(x), floor(y)
+  local fx, fy = x - ix, y - iy
+  local ux, uy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+  local a, b = hash2(ix, iy), hash2(ix + 1, iy)
+  local c, d = hash2(ix, iy + 1), hash2(ix + 1, iy + 1)
+  return mix(mix(a, b, ux), mix(c, d, ux), uy)
+end
+
+-- Several layers of noise: rougher detail on top of big shapes, 0..1.
+function fbm(x, y)
+  return noise(x, y) * 0.5 + noise(x * 2.1 + 5.2, y * 2.1 + 1.3) * 0.3 + noise(x * 4.3 + 9.1, y * 4.3 + 7.7) * 0.2
+end
+
+-- Canvas width over height (the layout is 16:9), to keep circles round.
+ASPECT = 16 / 9

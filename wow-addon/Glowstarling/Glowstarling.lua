@@ -29,6 +29,21 @@ local DIM = 0.25 -- light level of the strip unless /glowstarling bright
 -- Spells that go off have their own sequence (row 5), so a cast in the same
 -- frame never hides one of these.
 local EVENT_LEVEL_UP, EVENT_DEATH, EVENT_ALERT = 1, 2, 3
+local EVENT_PROC, EVENT_BUFF_FADED, EVENT_READY_CHECK = 5, 6, 7
+
+-- Buffs that mean "use me now". Classic and later names; the app flashes for these.
+local PROCS = {}
+for name in ([[clearcasting, shadow trance, nightfall, backlash, molten core, flurry, enrage,
+  holy strength, vengeance, quick shots, surge of light, hot streak, brain freeze,
+  fingers of frost, sudden death, the art of war, art of war, lock and load, maelstrom weapon,
+  lava surge, eclipse (solar), eclipse (lunar), omen of clarity, blood surge, killing machine,
+  rime, decimation, empowered imp, missile barrage, impact, infusion of light, daybreak]]):gmatch("[^,]+") do
+  PROCS[name:match("^%s*(.-)%s*$")] = true
+end
+
+-- Buffs lasting at least this long count as "long buffs": when one of them wears
+-- off while you're alive, the lights let you know.
+local LONG_BUFF = 300
 
 GlowstarlingDB = GlowstarlingDB or {}
 
@@ -194,6 +209,49 @@ local function fire(id)
   eventSeq = (eventSeq + 1) % 16
 end
 
+-- Calls fn(name, duration) for each of the player's buffs. Values the game keeps
+-- secret are skipped.
+local function eachBuff(fn)
+  for i = 1, 40 do
+    local ok, name, duration = pcall(function()
+      if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        local a = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
+        if a then return a.name, a.duration end
+        return nil
+      end
+      local n, _, _, _, d = UnitBuff("player", i)
+      return n, d
+    end)
+    if not ok or not name then return end
+    pcall(fn, name, duration)
+  end
+end
+
+-- Buffs seen last time, to notice new procs and long buffs wearing off.
+local procsUp, longUp = {}, nil
+
+local function checkBuffs()
+  local procs, long = {}, {}
+  eachBuff(function(name, duration)
+    local key = name:lower()
+    if PROCS[key] then procs[key] = true end
+    if duration and duration >= LONG_BUFF then long[key] = true end
+  end)
+  local gained = false
+  for key in pairs(procs) do
+    if not procsUp[key] then gained = true end
+  end
+  local faded = false
+  -- Dying drops every buff; that's not worth a reminder.
+  if longUp and not flag(UnitIsDeadOrGhost, "player") then
+    for key in pairs(longUp) do
+      if not long[key] then faded = true end
+    end
+  end
+  procsUp, longUp = procs, long
+  if gained then fire(EVENT_PROC) elseif faded then fire(EVENT_BUFF_FADED) end
+end
+
 local function update()
   local flags = 0
   local function add(bit, on) if on then flags = flags + 2 ^ bit end end
@@ -263,6 +321,9 @@ events:RegisterEvent("DISPLAY_SIZE_CHANGED")
 events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterUnitEvent("UNIT_AURA", "player")
+events:RegisterEvent("READY_CHECK")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:SetScript("OnEvent", function(_, event, ...)
   if event == "UNIT_SPELLCAST_SUCCEEDED" then
     local spellId = select(3, ...)
@@ -275,6 +336,14 @@ events:SetScript("OnEvent", function(_, event, ...)
     if not fighting and (style == 0 or guessed) then return end
     landedStyle = style
     spellSeq = (spellSeq + 1) % 16
+  elseif event == "UNIT_AURA" then
+    checkBuffs()
+  elseif event == "READY_CHECK" then
+    fire(EVENT_READY_CHECK)
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    -- Loading screens can drop and restore buffs: start counting afresh.
+    longUp = nil
+    checkBuffs()
   elseif event == "PLAYER_REGEN_DISABLED" then
     inCombat = true
   elseif event == "PLAYER_REGEN_ENABLED" then

@@ -51,6 +51,8 @@ const LIGHT_MIN: u32 = 24;
 const CAST_FLASH_LIFETIME: Duration = Duration::from_secs(1);
 const STALE_AFTER: Duration = Duration::from_secs(2);
 const EVENT_LIFETIME: Duration = Duration::from_secs(5);
+/// A level-up, death, alert or ready check shows this long before a proc may replace it.
+const BIG_EVENT_SHOWS_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WowEvent {
@@ -61,6 +63,12 @@ pub enum WowEvent {
     /// spell sequence. Kept apart from the other events so frequent casts don't cut
     /// a level-up or death effect short.
     Cast,
+    /// A proc: Clearcasting, Nightfall and the like (addon 0.5 and later).
+    Proc,
+    /// One of your long buffs (Arcane Intellect, Mark of the Wild, ...) wore off.
+    BuffFaded,
+    /// The group leader started a ready check.
+    ReadyCheck,
 }
 
 impl WowEvent {
@@ -70,6 +78,9 @@ impl WowEvent {
             2 => Some(WowEvent::Death),
             3 => Some(WowEvent::Alert),
             4 => Some(WowEvent::Cast),
+            5 => Some(WowEvent::Proc),
+            6 => Some(WowEvent::BuffFaded),
+            7 => Some(WowEvent::ReadyCheck),
             _ => None,
         }
     }
@@ -80,7 +91,15 @@ impl WowEvent {
             WowEvent::Death => "death",
             WowEvent::Alert => "alert",
             WowEvent::Cast => "cast",
+            WowEvent::Proc => "proc",
+            WowEvent::BuffFaded => "buff_faded",
+            WowEvent::ReadyCheck => "ready_check",
         }
+    }
+
+    /// Frequent, small events: they don't replace a big one still showing.
+    fn minor(self) -> bool {
+        matches!(self, WowEvent::Proc | WowEvent::BuffFaded)
     }
 }
 
@@ -329,9 +348,12 @@ impl Tracker {
         if let Some(prev) = self.last_event_seq
             && prev != raw.event_seq
                 && let Some(ev) = WowEvent::from_id(raw.event_id) {
+                    let big_one_showing = self
+                        .event
+                        .is_some_and(|(e, at)| !e.minor() && now.duration_since(at) < BIG_EVENT_SHOWS_FOR);
                     if ev == WowEvent::Cast {
                         self.cast_flash = Some(now);
-                    } else {
+                    } else if !(ev.minor() && big_one_showing) {
                         self.event = Some((ev, now));
                     }
                 }
@@ -823,6 +845,21 @@ pub(crate) mod tests {
         // Back in WoW: a boss warning and a spell happened meanwhile.
         let s = t.update(dec(&strip_spell_seq(2, (3, 2), 2)), start + Duration::from_secs(10));
         assert_eq!((s.event, s.cast_flash), (None, None));
+    }
+
+    #[test]
+    fn procs_dont_cut_a_level_up_short() {
+        let mut t = Tracker::default();
+        let start = Instant::now();
+        let at = |s: f64| start + Duration::from_secs_f64(s);
+        t.update(dec(&strip(0, 1, (0, 0), 50)), at(0.0));
+        t.update(dec(&strip(0, 2, (1, 1), 50)), at(0.1)); // level up
+        let s = t.update(dec(&strip(0, 3, (5, 2), 50)), at(0.5)).clone(); // proc
+        assert_eq!(s.event.map(|e| e.0), Some(WowEvent::LevelUp));
+        let s = t.update(dec(&strip(0, 4, (5, 3), 50)), at(3.5)).clone(); // later proc
+        assert_eq!(s.event.map(|e| e.0), Some(WowEvent::Proc));
+        let s = t.update(dec(&strip(0, 5, (7, 4), 50)), at(3.6)).clone(); // ready check
+        assert_eq!(s.event.map(|e| e.0), Some(WowEvent::ReadyCheck));
     }
 
     #[test]

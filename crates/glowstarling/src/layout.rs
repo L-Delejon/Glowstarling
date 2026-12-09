@@ -16,13 +16,18 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// An LED's position on the whole canvas (`x`, `y`) and inside its own device (`lx`, `ly`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// An LED's position on the whole canvas (`x`, `y`), inside its own device
+/// (`lx`, `ly`) and inside its own zone (`zx`, `zy`): for a keyboard's key grid,
+/// `zy` runs from the top row to the bottom row even when the keyboard has more
+/// zones (underglow, logo). A line of LEDs has `zy` 0.5.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LedPos {
     pub x: f32,
     pub y: f32,
     pub lx: f32,
     pub ly: f32,
+    pub zx: f32,
+    pub zy: f32,
 }
 
 /// Width over height of the canvas as the settings page shows it.
@@ -32,6 +37,7 @@ pub const CANVAS_ASPECT: f32 = 16.0 / 9.0;
 pub fn led_positions(c: &Controller, rect: Rect) -> Vec<LedPos> {
     let total = c.colors.len().max(c.leds.len());
     let mut local = vec![None; total];
+    let mut in_zone = vec![(0.5f32, 0.5f32); total];
     let tall = rect.h > rect.w * CANVAS_ASPECT;
     // (along the line, across the bands) to (lx, ly).
     let place = |along: f32, across: f32| if tall { (across, along) } else { (along, across) };
@@ -53,6 +59,7 @@ pub fn led_positions(c: &Controller, rect: Rect) -> Vec<LedPos> {
                 }
                 let col = (cell % m.width.max(1) as usize) as f32;
                 let row = (cell / m.width.max(1) as usize) as f32;
+                in_zone[start + idx] = ((col + 0.5) / w, (row + 0.5) / h);
                 // A matrix keeps its own orientation; only its band moves.
                 local[start + idx] = Some(if tall {
                     (top + (col + 0.5) / w / bands, (row + 0.5) / h)
@@ -66,6 +73,7 @@ pub fn led_positions(c: &Controller, rect: Rect) -> Vec<LedPos> {
             if let Some(slot) = local.get_mut(start + i)
                 && slot.is_none() {
                     *slot = Some(place((i as f32 + 0.5) / count as f32, top + 0.5 / bands));
+                    in_zone[start + i] = ((i as f32 + 0.5) / count as f32, 0.5);
                 }
         }
     }
@@ -75,7 +83,8 @@ pub fn led_positions(c: &Controller, rect: Rect) -> Vec<LedPos> {
         .enumerate()
         .map(|(i, p)| {
             let (lx, ly) = p.unwrap_or_else(|| place((i as f32 + 0.5) / total as f32, 0.5));
-            LedPos { x: rect.x + lx * rect.w, y: rect.y + ly * rect.h, lx, ly }
+            let (zx, zy) = in_zone[i];
+            LedPos { x: rect.x + lx * rect.w, y: rect.y + ly * rect.h, lx, ly, zx, zy }
         })
         .collect()
 }
@@ -144,5 +153,18 @@ mod tests {
         assert!((p[1].lx - 0.25).abs() < 1e-6);
         assert!((p[1].x - 0.625).abs() < 1e-6);
         assert!(p[0].ly < 0.5 && p[2].ly > 0.5);
+        // Inside its own zone the matrix is one row; the line has zy 0.5.
+        assert_eq!((p[1].zx, p[1].zy), (0.25, 0.5));
+        assert_eq!(p[2].zy, 0.5);
+    }
+
+    /// A keyboard with an underglow zone: the key grid still spans its own rows.
+    #[test]
+    fn key_rows_span_their_zone() {
+        let m = Matrix { height: 2, width: 1, map: vec![0, 1] };
+        let c = controller(vec![zone(2, 0, Some(m)), zone(3, 2, None)]);
+        let p = led_positions(&c, Rect { x: 0.0, y: 0.0, w: 1.0, h: 0.3 });
+        assert!(p[0].ly < 0.5 && p[1].ly < 0.5, "both key rows in the top band");
+        assert!(p[0].zy < 0.5 && p[1].zy > 0.5, "but top and bottom of their own zone");
     }
 }

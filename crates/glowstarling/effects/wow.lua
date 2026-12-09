@@ -6,7 +6,10 @@
 --
 -- On top of that: combat tints everything red, low health pulses deep red (faster
 -- as health drops), death goes grey, a level-up sends a gold sweep across the
--- setup, and DBM/BigWigs warnings flash orange.
+-- setup, and DBM/BigWigs warnings flash orange. A proc (Clearcasting, Nightfall,
+-- ...) sparkles, a long buff wearing off gives two soft blue pulses, a ready
+-- check blinks yellow, and a hostile target below the execute line (20% by
+-- default) makes the setup throb orange.
 --
 -- Spells get a look by kind, which the addon tells from the spell's name:
 --   fire (Immolate, Incinerate, ...)   flickering flames while casting, a fiery flash
@@ -29,6 +32,8 @@ effect = {
     low_health = 0.35,     -- start the warning pulse below this health fraction
     low_health_color = "#ff0000",
     spell_effects = true,  -- cast charge-up and spell bursts
+    execute = 0.2,         -- throb while a hostile target is below this health (0 = off)
+    events = true,         -- procs, faded buffs and ready checks
     idle_color = "#1e3a8a" -- shown while WoW isn't in front
   },
 }
@@ -40,6 +45,7 @@ local beat = 0                 -- 0..1 low-health pulse
 local cast, cast_age = 0, nil
 local spell, landed            -- styles of the spell being cast and the last one that went off
 local ev, ev_age
+local execute = 0              -- 0..1 strength of the execute throb
 
 local SPELL_COLORS = {
   fire = { 1, 0.32, 0 }, shadow = { 0.45, 0, 1 }, drain = { 0.25, 1, 0.1 }, fel = { 0.35, 1, 0 },
@@ -109,14 +115,23 @@ function frame(t)
   end
 
   ev, ev_age = wow.event, wow.event_age
+
+  execute = 0
+  local th = wow.target_health
+  if params.execute > 0 and not wow.dead and wow.has_target and wow.target_hostile and th > 0 and th < params.execute then
+    execute = pulse(t, 0.5) ^ 2
+  end
 end
 
-local function bars(lx, ly, r, g, b)
-  if ly < 0.5 then
-    if lx <= wow.health then
+-- Health on the top rows of the keys, power on the bottom rows. Positions are
+-- inside the key grid (zx, zy), so an underglow or logo zone doesn't squeeze the
+-- keys into one bar; a line of LEDs (underglow, zy 0.5) shows health.
+local function bars(zx, zy, r, g, b)
+  if zy <= 0.5 then
+    if zx <= wow.health then
       return mix_rgb(1, 0, 0, 0, 1, 0, smoothstep(0.2, 0.8, wow.health))
     end
-  elseif lx <= wow.power then
+  elseif zx <= wow.power then
     return wow.power_r, wow.power_g, wow.power_b
   end
   return r * 0.25, g * 0.25, b * 0.25
@@ -214,7 +229,7 @@ local function burst(x, y, r, g, b)
   return mix_rgb(r, g, b, sr, sg, sb, k)
 end
 
-function pixel(x, y, lx, ly)
+function pixel(x, y, lx, ly, zx, zy)
   local r, g, b = br, bg, bb
   if not game then return r, g, b end
 
@@ -223,7 +238,7 @@ function pixel(x, y, lx, ly)
     style = device_type == "keyboard" and "bars" or "ambient"
   end
   if style == "bars" and not wow.dead then
-    r, g, b = bars(lx, ly, r, g, b)
+    r, g, b = bars(zx or lx, zy or ly, r, g, b)
   end
 
   if cast > 0 then r, g, b = charge(x, y, r, g, b) end
@@ -234,7 +249,25 @@ function pixel(x, y, lx, ly)
     r, g, b = mix_rgb(r, g, b, hr * beat, hg * beat, hb * beat, danger)
   end
 
-  if ev == "level_up" and ev_age < 2.5 then
+  if execute > 0 then
+    r, g, b = mix_rgb(r, g, b, 1, 0.35, 0, execute * 0.45)
+  end
+
+  if not params.events and (ev == "proc" or ev == "buff_faded" or ev == "ready_check") then
+    -- turned off
+  elseif ev == "proc" and ev_age < 0.8 then
+    -- Bright sparks all over, fading fast.
+    if flicker(x, y, t_now, 30) > mix(0.55, 1, ev_age / 0.8) then
+      r, g, b = mix_rgb(r, g, b, 1, 1, 0.85, 0.9)
+    end
+  elseif ev == "buff_faded" and ev_age < 1.6 then
+    local k = math.sin(ev_age / 0.8 * math.pi) ^ 2 * 0.5
+    r, g, b = mix_rgb(r, g, b, 0.45, 0.6, 1, k)
+  elseif ev == "ready_check" and ev_age < 3 then
+    if math.floor(ev_age * 2) % 2 == 0 then
+      r, g, b = mix_rgb(r, g, b, 1, 0.85, 0.1, 0.85)
+    end
+  elseif ev == "level_up" and ev_age < 2.5 then
     local front = ev_age / 1.5
     local k = clamp(1 - math.abs(x - front) * 4, 0, 1) * (1 - ev_age / 2.5)
     r, g, b = mix_rgb(r, g, b, 1, 0.78, 0.1, k)

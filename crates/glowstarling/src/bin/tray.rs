@@ -49,8 +49,16 @@ mod tray {
     const ID_LOG: usize = 6;
     const ID_QUIT: usize = 7;
     const ID_SETTINGS: usize = 8;
+    const ID_AWAY: usize = 9;
+    const ID_START_OPENRGB: usize = 10;
+    const ID_UPDATE: usize = 11;
+    const ID_CHECK_UPDATES: usize = 12;
+    /// Windows' message when the notification balloon is clicked.
+    const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
     const ID_EFFECT: usize = 100;
     const ID_BRIGHTNESS: usize = 200;
+    /// The main settings, then each profile.
+    const ID_PROFILE: usize = 300;
 
     const BRIGHTNESS_STEPS: [u32; 6] = [100, 75, 50, 35, 20, 10];
 
@@ -67,12 +75,21 @@ mod tray {
         taskbar_created: u32,
         /// Effect ids in the order the menu shows them.
         menu_effects: Vec<String>,
+        /// Profile names in the order the menu shows them.
+        menu_profiles: Vec<String>,
         /// Started the first time you open the settings.
         settings: Option<Server>,
         /// Windows accepted the icon; until then the timer keeps trying
         /// (at sign-in the taskbar may not be ready yet).
         icon_added: bool,
         icon_tries: u32,
+        /// Seconds without OpenRGB since the tray started; OpenRGB is started
+        /// once, after a few.
+        waiting_for_openrgb: u32,
+        /// A newer release, found by the update checker.
+        update: Arc<std::sync::Mutex<Option<glowstarling::update::Update>>>,
+        /// The version the balloon was last shown for.
+        update_shown: Option<String>,
     }
 
     thread_local! {
@@ -171,13 +188,22 @@ mod tray {
                     shown: None,
                     taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                     menu_effects: Vec::new(),
+                    menu_profiles: Vec::new(),
                     settings: None,
                     icon_added: false,
                     icon_tries: 0,
+                    waiting_for_openrgb: 0,
+                    update: start_update_checks(config::default_config_path()),
+                    update_shown: None,
                 })
             });
             with_app(add_icon);
             SetTimer(hwnd, TIMER_STATUS, 1000, None);
+            // Tells us when the PC is locked and unlocked.
+            windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(
+                hwnd,
+                windows_sys::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION,
+            );
 
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -212,7 +238,9 @@ mod tray {
             }
             WM_TRAY => {
                 let event = (lparam as u32) & 0xFFFF;
-                if event == WM_RBUTTONUP {
+                if event == NIN_BALLOONUSERCLICK {
+                    run_command(hwnd, ID_UPDATE);
+                } else if event == WM_RBUTTONUP {
                     show_menu(hwnd);
                 } else if event == WM_LBUTTONUP {
                     run_command(hwnd, ID_SETTINGS);
@@ -220,21 +248,50 @@ mod tray {
                 0
             }
             WM_TIMER if wparam == TIMER_STATUS => {
-                with_app(|app| {
+                let start = with_app(|app| {
                     if !app.icon_added && app.icon_tries < 120 {
                         add_icon(app);
                     }
                     refresh_icon(app);
-                });
+                    announce_update(app);
+                    if app.control.status().connected {
+                        app.waiting_for_openrgb = u32::MAX; // connected once: never start it ourselves
+                    } else {
+                        app.waiting_for_openrgb = app.waiting_for_openrgb.saturating_add(1);
+                    }
+                    (app.waiting_for_openrgb == OPENRGB_AFTER).then(|| app.config_path.clone())
+                })
+                .flatten();
+                // Outside with_app: Windows' question runs a message loop.
+                if let Some(config_path) = start {
+                    start_openrgb_if_needed(&config_path);
+                }
                 0
             }
             WM_POWERBROADCAST => {
-                if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
+                if wparam as u32 == PBT_APMSUSPEND {
+                    going_to_sleep();
+                } else if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
                     // Devices may have reset while asleep: set them up again.
                     log!("Windows woke up; setting the lights up again.");
-                    with_app(|app| app.control.rebuild.store(true, Ordering::Relaxed));
+                    with_app(|app| {
+                        app.control.asleep.store(false, Ordering::Relaxed);
+                        app.control.rebuild.store(true, Ordering::Relaxed);
+                    });
                 }
                 1
+            }
+            WM_WTSSESSION_CHANGE => {
+                let locked = match wparam as u32 {
+                    WTS_SESSION_LOCK => Some(true),
+                    WTS_SESSION_UNLOCK => Some(false),
+                    _ => None,
+                };
+                if let Some(locked) = locked {
+                    log!("PC {}.", if locked { "locked" } else { "unlocked" });
+                    with_app(|app| app.control.locked.store(locked, Ordering::Relaxed));
+                }
+                0
             }
             WM_ENDSESSION if wparam != 0 => {
                 with_app(|app| app.control.quit.store(true, Ordering::Relaxed));
@@ -255,6 +312,92 @@ mod tray {
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+        }
+    }
+
+    /// Windows is about to sleep: turn the lights off first if the config says so,
+    /// waiting up to a second and a half for the engine to send black.
+    fn going_to_sleep() {
+        let Some((control, away)) =
+            with_app(|app| (app.control.clone(), Config::load(&app.config_path).unwrap_or_default().off_while_away))
+        else {
+            return;
+        };
+        control.asleep.store(true, Ordering::Relaxed);
+        if !away {
+            return;
+        }
+        log!("Windows is going to sleep; turning the lights off.");
+        control.dark.store(false, Ordering::Relaxed);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while !control.dark.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Checks for a newer release now and then once a day, on a thread of its own.
+    fn start_update_checks(config_path: PathBuf) -> Arc<std::sync::Mutex<Option<glowstarling::update::Update>>> {
+        let found = Arc::new(std::sync::Mutex::new(None));
+        let out = found.clone();
+        let _ = std::thread::Builder::new().name("updates".into()).spawn(move || {
+            // Give sign-in a moment: the network may not be up yet.
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            loop {
+                if Config::load(&config_path).map(|c| c.check_for_updates).unwrap_or(true) {
+                    match glowstarling::update::check(install::VERSION) {
+                        Ok(Some(u)) => {
+                            log!("Glowstarling {} is out (you have {}).", u.version, install::VERSION);
+                            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(u);
+                        }
+                        Ok(None) => {}
+                        Err(e) => log!("Update check: {e:#}"),
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
+            }
+        });
+        found
+    }
+
+    /// Shows a notification once per new version.
+    fn announce_update(app: &mut App) {
+        let Some(u) = app.update.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        if app.update_shown.as_deref() == Some(&u.version) || !app.icon_added {
+            return;
+        }
+        app.update_shown = Some(u.version.clone());
+        let mut nid = icon_data(app);
+        nid.uFlags = windows_sys::Win32::UI::Shell::NIF_INFO;
+        nid.dwInfoFlags = windows_sys::Win32::UI::Shell::NIIF_INFO;
+        let copy = |dst: &mut [u16], text: &str| {
+            let room = dst.len() - 1;
+            for (d, c) in dst.iter_mut().zip(text.encode_utf16().take(room)) {
+                *d = c;
+            }
+        };
+        copy(&mut nid.szInfoTitle, &format!("Glowstarling {} is out", u.version));
+        copy(&mut nid.szInfo, "Click here to see what's new and download the setup.");
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    /// Seconds without OpenRGB before starting it.
+    const OPENRGB_AFTER: u32 = 4;
+
+    fn start_openrgb_if_needed(config_path: &std::path::Path) {
+        let cfg = Config::load(config_path).unwrap_or_default();
+        if !cfg.start_openrgb || system::is_running("OpenRGB.exe") {
+            return;
+        }
+        match system::find_openrgb(cfg.openrgb_exe.as_deref()) {
+            Some(exe) => {
+                log!("OpenRGB isn't running; starting {}.", exe.display());
+                if let Err(e) = system::start_openrgb(&exe) {
+                    log!("{e:#}");
+                }
+            }
+            None => log!(
+                "OpenRGB isn't running and isn't in the usual place; start it yourself, or set openrgb_exe in the config."
+            ),
         }
     }
 
@@ -383,14 +526,33 @@ mod tray {
                     append(brightness_menu, MF_STRING | checked(*step == current), ID_BRIGHTNESS + i, &format!("{step}%"));
                 }
                 AppendMenuW(menu, MF_POPUP, brightness_menu as usize, wide("Brightness").as_ptr());
+
+                if !cfg.profiles.is_empty() {
+                    let profiles_menu = CreatePopupMenu();
+                    let active = cfg.profile().map(|p| p.name.as_str());
+                    append(profiles_menu, MF_STRING | checked(active.is_none()), ID_PROFILE, "Main settings");
+                    for (i, p) in cfg.profiles.iter().enumerate() {
+                        append(profiles_menu, MF_STRING | checked(active == Some(&p.name)), ID_PROFILE + 1 + i, &p.name);
+                    }
+                    AppendMenuW(menu, MF_POPUP, profiles_menu as usize, wide("Profile").as_ptr());
+                }
                 append(menu, MF_STRING | checked(off), ID_OFF, "Lights off");
+                append(menu, MF_STRING | checked(cfg.off_while_away), ID_AWAY, "Lights off while locked or asleep");
                 append(menu, MF_SEPARATOR, 0, "");
 
                 let autostart = system::autostart_command().is_some_and(|c| c.to_lowercase().contains("glowstarling-tray"));
                 append(menu, MF_STRING | checked(autostart), ID_AUTOSTART, "Start with Windows");
+                append(menu, MF_STRING | checked(cfg.start_openrgb), ID_START_OPENRGB, "Start OpenRGB when needed");
                 append(menu, MF_STRING, ID_CONFIG, "Edit settings file");
                 append(menu, MF_STRING, ID_EFFECTS_DIR, "Open my effects folder");
                 append(menu, MF_STRING, ID_LOG, "Open log");
+                append(menu, MF_SEPARATOR, 0, "");
+
+                if let Some(u) = with_app(|app| app.update.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten() {
+                    append(menu, MF_STRING, ID_UPDATE, &format!("Get Glowstarling {}...", u.version));
+                    append(menu, MF_SEPARATOR, 0, "");
+                }
+                append(menu, MF_STRING | checked(cfg.check_for_updates), ID_CHECK_UPDATES, "Check for updates");
                 append(menu, MF_SEPARATOR, 0, "");
                 append(menu, MF_STRING, ID_QUIT, "Quit Glowstarling");
 
@@ -412,19 +574,27 @@ mod tray {
                 (choice, ids)
             }
         };
-        with_app(|app| app.menu_effects = effect_ids);
+        let profile_names = cfg.profiles.iter().map(|p| p.name.clone()).collect();
+        with_app(|app| {
+            app.menu_effects = effect_ids;
+            app.menu_profiles = profile_names;
+        });
         if choice != 0 {
             run_command(hwnd, choice);
         }
     }
 
     fn run_command(hwnd: HWND, id: usize) {
-        let Some((config_path, effects_dir, log_path, effect)) = with_app(|app| {
+        let Some((config_path, effects_dir, log_path, effect, profile)) = with_app(|app| {
             (
                 app.config_path.clone(),
                 app.effects_dir.clone(),
                 app.log_path.clone(),
                 id.checked_sub(ID_EFFECT).and_then(|i| app.menu_effects.get(i).cloned()),
+                // Some(None): the main settings.
+                id.checked_sub(ID_PROFILE)
+                    .filter(|&i| i <= app.menu_profiles.len())
+                    .map(|i| i.checked_sub(1).and_then(|i| app.menu_profiles.get(i).cloned())),
             )
         }) else {
             return;
@@ -448,6 +618,25 @@ mod tray {
                 system::set_autostart(if on { None } else { exe.as_deref() })
             }
             ID_SETTINGS => open_settings(),
+            ID_UPDATE => {
+                let page = with_app(|app| app.update.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .flatten()
+                    .map_or(glowstarling::update::RELEASES_PAGE.to_string(), |u| u.page);
+                system::open_url(&page);
+                Ok(())
+            }
+            ID_CHECK_UPDATES => {
+                let on = Config::load(&config_path).map(|c| c.check_for_updates).unwrap_or(true);
+                config_edit::set_flag(&config_path, "check_for_updates", !on)
+            }
+            ID_START_OPENRGB => {
+                let on = Config::load(&config_path).map(|c| c.start_openrgb).unwrap_or(true);
+                config_edit::set_flag(&config_path, "start_openrgb", !on)
+            }
+            ID_AWAY => {
+                let on = Config::load(&config_path).map(|c| c.off_while_away).unwrap_or(true);
+                config_edit::set_flag(&config_path, "off_while_away", !on)
+            }
             ID_CONFIG => {
                 system::open(&config_path);
                 Ok(())
@@ -460,6 +649,12 @@ mod tray {
             ID_LOG => {
                 system::open(&log_path);
                 Ok(())
+            }
+            _ if profile.is_some() => {
+                let name = profile.flatten();
+                with_app(|app| app.control.lights_off.store(false, Ordering::Relaxed));
+                log!("Profile: {}.", name.as_deref().unwrap_or("main settings"));
+                config_edit::use_profile(&config_path, name.as_deref())
             }
             _ if (ID_BRIGHTNESS..ID_BRIGHTNESS + BRIGHTNESS_STEPS.len()).contains(&id) => {
                 config_edit::set_brightness(&config_path, BRIGHTNESS_STEPS[id - ID_BRIGHTNESS] as f32 / 100.0)

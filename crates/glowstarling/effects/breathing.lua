@@ -1,5 +1,5 @@
 -- One color fading in and out.
-effect = { name = "Breathing", params = { color = "#00a2ff", speed = 1.0, min = 0.05 } }
+effect = { name = "Breathing", uniform = true, params = { color = "#00a2ff", speed = 1.0, min = 0.05 } }
 
 local r, g, b
 

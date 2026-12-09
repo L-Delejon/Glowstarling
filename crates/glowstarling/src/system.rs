@@ -147,6 +147,84 @@ pub fn set_autostart(_exe: Option<&Path>) -> Result<()> {
     anyhow::bail!("starting with the system is only supported on Windows")
 }
 
+/// OpenRGB.exe: `configured` if given, else where the OpenRGB installer puts it.
+pub fn find_openrgb(configured: Option<&str>) -> Option<std::path::PathBuf> {
+    if let Some(p) = configured {
+        return Some(std::path::PathBuf::from(p)).filter(|p| p.is_file());
+    }
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|dir| {
+            let dir = std::path::PathBuf::from(dir);
+            [dir.join("OpenRGB").join("OpenRGB.exe"), dir.join("Programs").join("OpenRGB").join("OpenRGB.exe")]
+        })
+        .find(|p| p.is_file())
+}
+
+/// Whether a program called `exe_name` (e.g. "OpenRGB.exe") is running.
+#[cfg(windows)]
+pub fn is_running(exe_name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(exe_name) {
+                found = true;
+                break;
+            }
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_running(_exe_name: &str) -> bool {
+    false
+}
+
+/// Starts OpenRGB minimized with its SDK server on. Windows asks for permission
+/// first (OpenRGB needs administrator rights to reach some devices).
+pub fn start_openrgb(exe: &Path) -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+        let dir = exe.parent().unwrap_or(exe);
+        let r = ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(&exe.display().to_string()).as_ptr(),
+            wide("--server --startminimized").as_ptr(),
+            wide(&dir.display().to_string()).as_ptr(),
+            SW_SHOWMINNOACTIVE,
+        ) as isize;
+        // 32 or less is an error; 5 means you said no to Windows' question.
+        if r <= 32 {
+            anyhow::bail!("Windows could not start OpenRGB (error {r})");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        anyhow::bail!("starting OpenRGB is only supported on Windows")
+    }
+}
+
 /// Opens a web address in the default browser.
 pub fn open_url(url: &str) {
     open(Path::new(url));

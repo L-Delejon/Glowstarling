@@ -10,6 +10,7 @@
 
 use crate::config::{Config, EffectRef};
 use crate::effects::{self, Effect};
+use crate::inputs::{InputState, Inputs, KeyMap, Needs};
 use crate::layout::{LedPos, Rect, led_positions};
 use crate::wow::{Bridge, WowState};
 use anyhow::{Context, Result};
@@ -28,7 +29,14 @@ pub struct Control {
     pub lights_off: AtomicBool,
     /// Set the devices up again (after Windows wakes up, for example).
     pub rebuild: AtomicBool,
+    /// The PC is locked, or about to sleep: lights go off if the config says so.
+    pub locked: AtomicBool,
+    pub asleep: AtomicBool,
+    /// The lights were last sent off (black), so it is safe to let Windows sleep.
+    pub dark: AtomicBool,
     pub status: Mutex<Status>,
+    /// One device (by preview slot) shows white for a moment, to judge its color balance.
+    white_test: Mutex<Option<(usize, Instant)>>,
     /// Every device OpenRGB reports, with its place on the canvas.
     pub layout: Mutex<Vec<DeviceInfo>>,
     preview: Mutex<Preview>,
@@ -53,6 +61,9 @@ pub struct DeviceInfo {
     pub leds: Vec<[f32; 2]>,
     /// Index into the preview colors; `None` for devices Glowstarling leaves alone.
     pub slot: Option<usize>,
+    /// The device's own brightness and color balance (red, green, blue), 0.0 to 1.0.
+    pub brightness: f32,
+    pub balance: [f32; 3],
 }
 
 #[derive(Default)]
@@ -63,6 +74,8 @@ struct Preview {
 
 /// How long the engine keeps copying colors after the settings page last asked.
 const PREVIEW_FOR: Duration = Duration::from_secs(2);
+/// How long a device shows white after its color balance was touched.
+const WHITE_TEST_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -72,6 +85,8 @@ pub struct Status {
     pub effects: Vec<String>,
     /// Set while reading WoW: e.g. "warlock, in combat".
     pub wow: Option<String>,
+    /// The class being played, while reading WoW.
+    pub wow_class: Option<String>,
     /// The last problem worth showing, cleared when things work again.
     pub problem: Option<String>,
 }
@@ -94,6 +109,22 @@ impl Control {
         let mut p = self.preview.lock().unwrap_or_else(|e| e.into_inner());
         p.wanted_until = Some(Instant::now() + PREVIEW_FOR);
         p.colors.clone()
+    }
+
+    /// Shows white on the device in preview slot `slot` for a few seconds.
+    pub fn test_white(&self, slot: usize) {
+        *self.white_test.lock().unwrap_or_else(|e| e.into_inner()) = Some((slot, Instant::now() + WHITE_TEST_FOR));
+    }
+
+    fn white_slot(&self, now: Instant) -> Option<usize> {
+        let mut w = self.white_test.lock().unwrap_or_else(|e| e.into_inner());
+        match *w {
+            Some((slot, until)) if now < until => Some(slot),
+            _ => {
+                *w = None;
+                None
+            }
+        }
     }
 
     fn publish_colors(&self, devices: &[Device], now: Instant) {
@@ -119,6 +150,8 @@ struct Device {
     type_name: &'static str,
     rect: Rect,
     positions: Vec<LedPos>,
+    /// Red, green and blue multipliers: the device's own brightness and balance.
+    gain: [f32; 3],
     colors: Vec<Color>,
     /// Colors last sent and when.
     sent: Option<(Vec<Color>, Instant)>,
@@ -135,10 +168,17 @@ struct Scene {
     groups: Vec<Group>,
     /// The WoW effect on every device, used instead of `groups` while you play.
     game: Option<Group>,
+    /// Class whose settings `game` was loaded with.
+    game_class: &'static str,
     all_static: bool,
     /// Some effect in `groups` reads the game state itself.
     groups_read_wow: bool,
     needs_wow: bool,
+    /// Screen, sound or key presses some effect reads.
+    needs: Needs,
+    key_map: KeyMap,
+    /// What those inputs show this frame.
+    inputs: InputState,
     rendered_once: bool,
     info: Vec<DeviceInfo>,
 }
@@ -185,12 +225,27 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
         devices.push(Device {
             index: c.index,
             name: c.name.clone(),
-            type_name: c.type_name(),
+            type_name: kind_of(c),
             rect,
             positions: led_positions(c, rect),
+            gain: dc.map_or([1.0; 3], |d| d.gain()),
             colors: vec![Color::BLACK; n],
             sent: None,
         });
+    }
+
+    // Where each keyboard key sits, for effects that light up key presses.
+    let mut key_map = KeyMap::default();
+    for ((c, _), dev) in chosen.iter().zip(&devices) {
+        if kind_of(c) != "keyboard" {
+            continue;
+        }
+        key_map.middle.get_or_insert((dev.rect.x + dev.rect.w / 2.0, dev.rect.y + dev.rect.h / 2.0));
+        for (led, p) in c.leds.iter().zip(&dev.positions) {
+            if led.name.starts_with("Key: ") {
+                key_map.keys.entry(led.name.clone()).or_insert((p.x, p.y));
+            }
+        }
     }
 
     let mut info = Vec::with_capacity(controllers.len());
@@ -211,6 +266,8 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
             rect,
             leds,
             slot,
+            brightness: dc.and_then(|d| d.brightness).unwrap_or(1.0),
+            balance: dc.map_or([1.0; 3], |d| [d.red.unwrap_or(1.0), d.green.unwrap_or(1.0), d.blue.unwrap_or(1.0)]),
         });
     }
 
@@ -227,7 +284,7 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
 
     let game = if cfg.wow.enabled && cfg.wow.takeover && !all_wow && !devices.is_empty() {
         let src = effects::find(effects_dir, GAME_EFFECT)?;
-        let effect = Effect::load(&src, &cfg.wow.params)?;
+        let effect = Effect::load(&src, &cfg.wow.params_for(""))?;
         Some(Group { effect, devices: (0..devices.len()).collect(), failed: false })
     } else {
         None
@@ -236,16 +293,64 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
     let all_static = built.iter().all(|g| g.effect.is_static);
     let groups_read_wow = groups_read_wow && cfg.wow.enabled;
     let needs_wow = groups_read_wow || game.is_some();
-    Ok(Scene { devices, groups: built, game, all_static, groups_read_wow, needs_wow, rendered_once: false, info })
+    let needs = built.iter().chain(&game).fold(Needs::default(), |n, g| n.union(g.effect.needs));
+    Ok(Scene {
+        devices,
+        groups: built,
+        game,
+        game_class: "",
+        all_static,
+        groups_read_wow,
+        needs_wow,
+        needs,
+        key_map,
+        inputs: InputState::default(),
+        rendered_once: false,
+        info,
+    })
+}
+
+/// The device type effects see. A device with key-named LEDs is a keyboard,
+/// whatever OpenRGB calls it, so it gets keyboard looks (WoW's health and power bars).
+fn kind_of(c: &Controller) -> &'static str {
+    if c.leds.iter().any(|l| l.name.starts_with("Key: ")) { "keyboard" } else { c.type_name() }
 }
 
 /// The effect that takes over while World of Warcraft is in front.
 const GAME_EFFECT: &str = "wow";
 
 impl Scene {
+    /// Loads the WoW effect again with `class`'s own settings, if it has any.
+    fn use_class(&mut self, cfg: &Config, effects_dir: &Path, class: &'static str) {
+        let Some(g) = &mut self.game else { return };
+        if class == self.game_class {
+            return;
+        }
+        let had_own = cfg.wow.classes.contains_key(self.game_class);
+        self.game_class = class;
+        if !had_own && !cfg.wow.classes.contains_key(class) {
+            return; // same settings either way
+        }
+        match effects::find(effects_dir, GAME_EFFECT).and_then(|src| Effect::load(&src, &cfg.wow.params_for(class))) {
+            Ok(effect) => {
+                log!("WoW: using the settings for {class}.");
+                g.effect = effect;
+                g.failed = false;
+            }
+            Err(e) => log!("WoW: could not load the settings for {class}: {e:#}"),
+        }
+    }
+
     /// Whether the WoW effect is showing instead of the normal effects.
     fn game_on(&self, wow: &WowState) -> bool {
         wow.active && self.game.as_ref().is_some_and(|g| !g.failed)
+    }
+
+    /// Frames per second needed now: the fastest effect showing, at most `max`.
+    fn fps(&self, wow: &WowState, max: u32) -> u32 {
+        let showing: Vec<&Group> =
+            if self.game_on(wow) { self.game.iter().collect() } else { self.groups.iter().collect() };
+        showing.iter().filter(|g| !g.effect.is_static).map(|g| g.effect.fps.unwrap_or(max)).max().unwrap_or(max).min(max)
     }
 
     /// Whether colors change from frame to frame right now.
@@ -256,11 +361,11 @@ impl Scene {
     fn render(&mut self, t: f64, dt: f64, wow: &WowState, brightness: f32) {
         if self.game_on(wow) {
             if let Some(g) = &mut self.game {
-                render_group(g, &mut self.devices, t, dt, wow, brightness);
+                render_group(g, &mut self.devices, t, dt, wow, &self.inputs, brightness);
             }
         } else {
             for g in &mut self.groups {
-                render_group(g, &mut self.devices, t, dt, wow, brightness);
+                render_group(g, &mut self.devices, t, dt, wow, &self.inputs, brightness);
             }
         }
         self.rendered_once = true;
@@ -290,18 +395,35 @@ impl Scene {
     }
 }
 
-fn render_group(g: &mut Group, devices: &mut [Device], t: f64, dt: f64, wow: &WowState, brightness: f32) {
+fn render_group(
+    g: &mut Group,
+    devices: &mut [Device],
+    t: f64,
+    dt: f64,
+    wow: &WowState,
+    inputs: &InputState,
+    brightness: f32,
+) {
     if g.failed {
         return;
     }
     let result = (|| -> Result<()> {
-        g.effect.begin_frame(t, dt, wow)?;
+        g.effect.begin_frame(t, dt, wow, inputs)?;
         for &d in &g.devices {
             let dev = &mut devices[d];
             g.effect.set_device_type(dev.type_name)?;
-            for (out, p) in dev.colors.iter_mut().zip(&dev.positions) {
-                let [r, gg, b] = g.effect.pixel(*p)?;
-                *out = Color::new(to_byte(r, brightness), to_byte(gg, brightness), to_byte(b, brightness));
+            let [gr, ggn, gb] = dev.gain;
+            let color = |[r, gg, b]: [f32; 3]| {
+                Color::new(to_byte(r * gr, brightness), to_byte(gg * ggn, brightness), to_byte(b * gb, brightness))
+            };
+            if g.effect.uniform {
+                if let Some(p) = dev.positions.first() {
+                    dev.colors.fill(color(g.effect.pixel(*p)?));
+                }
+            } else {
+                for (out, p) in dev.colors.iter_mut().zip(&dev.positions) {
+                    *out = color(g.effect.pixel(*p)?);
+                }
             }
         }
         Ok(())
@@ -378,6 +500,7 @@ fn apply_zone_sizes(cfg: &Config, client: &mut Client, controllers: &[Controller
 pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Result<()> {
     let mut cfg = Config::load_or_create(&config_path)?;
     let mut was_off = false;
+    let mut white_was: Option<usize> = None;
     let mut game_was_on = false;
     let mut wow_flags: Option<(bool, bool)> = None;
     let mut wow_casting: Option<u8> = None;
@@ -388,6 +511,7 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
     let mut conn: Option<Connection> = None;
     let mut scene: Option<Scene> = None;
     let mut bridge = Bridge::new();
+    let mut inputs = Inputs::default();
     let mut wow = WowState::default();
     let mut warned_waiting = false;
     let mut last_connect_try: Option<Instant> = None;
@@ -497,6 +621,7 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
                         conn = None;
                     } else {
                         *control.layout.lock().unwrap_or_else(|e| e.into_inner()) = s.info.clone();
+                        inputs.set_needs(s.needs, s.key_map.clone());
                         let effects = s.groups.iter().map(|g| g.effect.name.clone()).collect();
                         let devices = s.devices.len();
                         control.update(|st| {
@@ -517,9 +642,13 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
                         devices: vec![],
                         groups: vec![],
                         game: None,
+                        game_class: "",
                         all_static: true,
                         groups_read_wow: false,
                         needs_wow: false,
+                        needs: Needs::default(),
+                        key_map: KeyMap::default(),
+                        inputs: InputState::default(),
                         rendered_once: true,
                         info: vec![],
                     });
@@ -528,15 +657,25 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
         }
 
         let mut idle = true;
+        let mut fps = cfg.fps;
         if let (Some(c), Some(s)) = (&mut conn, &mut scene) {
             let mut wow_changed = false;
             if s.needs_wow {
                 let next = bridge.poll();
                 wow_changed = *next != wow;
                 wow = next.clone();
+                // Every frame, so a rebuilt scene picks the class up again too.
+                if wow.active {
+                    s.use_class(&cfg, &effects_dir, wow.class_name());
+                }
                 if wow_changed {
                     let summary = wow.active.then(|| wow.summary());
-                    control.update(|st| st.wow = summary);
+                    let class = wow.active.then(|| wow.class_name().to_string());
+                    control.update(|st| {
+                        st.wow = summary;
+                        st.wow_class = class;
+                    });
+
                     if s.game.is_some() && wow.active != game_was_on {
                         game_was_on = wow.active;
                         if game_was_on {
@@ -577,20 +716,34 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
                     }
                 }
             }
-            let off = control.lights_off.load(Ordering::Relaxed);
+            let away = control.locked.load(Ordering::Relaxed) || control.asleep.load(Ordering::Relaxed);
+            let off = control.lights_off.load(Ordering::Relaxed) || (away && cfg.off_while_away);
             let animated = !off && s.animated(&wow);
-            if animated || !s.rendered_once || wow_changed || off != was_off {
+            let white = control.white_slot(frame_start);
+            if animated || !s.rendered_once || wow_changed || off != was_off || white != white_was {
                 let t = frame_start.duration_since(start).as_secs_f64();
                 let dt = frame_start.duration_since(last_frame).as_secs_f64();
+                if s.needs.any() {
+                    s.inputs.clone_from(inputs.update(frame_start));
+                }
                 s.render(t, dt, &wow, if off { 0.0 } else { cfg.brightness });
             }
+            if let Some(d) = white.and_then(|i| s.devices.get_mut(i)) {
+                let [r, g, b] = d.gain.map(|v| to_byte(v, cfg.brightness));
+                d.colors.fill(Color::new(r, g, b));
+            }
             was_off = off;
+            white_was = white;
             control.publish_colors(&s.devices, frame_start);
             idle = !animated;
-            if let Err(e) = s.send(&mut c.client, frame_start) {
-                log!("Lost the connection to OpenRGB: {e:#}");
-                conn = None;
-                scene = None;
+            fps = s.fps(&wow, cfg.fps);
+            match s.send(&mut c.client, frame_start) {
+                Ok(_) => control.dark.store(off, Ordering::Relaxed),
+                Err(e) => {
+                    log!("Lost the connection to OpenRGB: {e:#}");
+                    conn = None;
+                    scene = None;
+                }
             }
         }
         if conn.is_none() {
@@ -598,7 +751,7 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
         }
         last_frame = frame_start;
 
-        let tick = if idle || conn.is_none() { IDLE_TICK } else { Duration::from_secs_f64(1.0 / cfg.fps as f64) };
+        let tick = if idle || conn.is_none() { IDLE_TICK } else { Duration::from_secs_f64(1.0 / fps as f64) };
         if let Some(rest) = tick.checked_sub(frame_start.elapsed()) {
             std::thread::sleep(rest);
         }
@@ -845,6 +998,103 @@ name = \"static\"").unwrap();
         let slash: Vec<_> = (0..8).map(|i| frame(&mut s, 0, (4, 2), 0, (0, 10), 7.0 + i as f64 * 0.04)[0]).collect();
         let after = frame(&mut s, 0, (4, 2), 0, (0, 10), 9.0)[0];
         assert!(slash.iter().any(|c| c.0 + c.1 + c.2 > after.0 + after.1 + after.2 + 60), "slash {slash:?} vs {after:?}");
+    }
+
+    /// A ready check blinks yellow; a proc sparkles somewhere on the setup.
+    #[test]
+    fn wow_ready_check_and_procs_show() {
+        use crate::wow::{Tracker, tests::{dec, strip_at}};
+        let cfg: Config = toml::from_str("[effect]
+name = \"static\"").unwrap();
+        let mut strips: Vec<Controller> = (0..8).map(|i| ctrl(i, "Strip", 4)).collect();
+        for c in &mut strips {
+            c.device_type = 4;
+        }
+        let mut s = build_scene(&cfg, &strips, Path::new("none")).unwrap();
+        let mut tracker = Tracker::default();
+        let start = Instant::now();
+        let mut counter = 0u8;
+        let mut frame = |s: &mut Scene, ev: (u8, u8), t: f64| {
+            counter = counter.wrapping_add(1);
+            let raw = dec(&strip_at(1.0, 0, counter, ev, 90, 255)).unwrap();
+            let state = tracker.update(Some(raw), start + Duration::from_secs_f64(t)).clone();
+            s.render(t, 0.05, &state, 1.0);
+            s.devices.iter().flat_map(|d| d.colors.clone()).collect::<Vec<_>>()
+        };
+        frame(&mut s, (0, 0), 0.0);
+        let check = frame(&mut s, (7, 1), 0.1);
+        assert!(check.iter().all(|c| c.r > 200 && c.g > 170 && c.b < 90), "ready check yellow {:?}", check[0]);
+        let calm = frame(&mut s, (7, 1), 4.0);
+        let sparks = frame(&mut s, (5, 2), 4.1);
+        let brighter = sparks.iter().zip(&calm).filter(|(a, b)| a.r as i32 + a.g as i32 > b.r as i32 + b.g as i32 + 150).count();
+        assert!(brighter > 0, "some LEDs sparkle for a proc");
+    }
+
+    /// A keyboard with an underglow zone (like a Razer BlackWidow) still splits
+    /// its keys into health (top rows) and power (bottom rows), even when OpenRGB
+    /// doesn't call it a keyboard.
+    #[test]
+    fn wow_bars_use_the_key_rows() {
+        use openrgb_sdk::{Led, Matrix, Zone};
+        let (w, h) = (22u32, 6u32);
+        let keys = w * h;
+        let mut kb = ctrl(0, "Razer BlackWidow", keys + 10);
+        kb.device_type = 13; // not reported as a keyboard
+        kb.zones = vec![
+            Zone {
+                name: "Keyboard".into(),
+                zone_type: 2,
+                leds_min: keys,
+                leds_max: keys,
+                leds_count: keys,
+                start_index: 0,
+                matrix: Some(Matrix { height: h, width: w, map: (0..keys).collect() }),
+            },
+            Zone { name: "Underglow".into(), zone_type: 1, leds_min: 10, leds_max: 10, leds_count: 10, start_index: keys, matrix: None },
+        ];
+        kb.leds = (0..keys + 10).map(|i| Led { name: if i < keys { format!("Key: {i}") } else { format!("Underglow {i}") }, value: 0 }).collect();
+        let cfg: Config = toml::from_str("[effect]
+name = \"static\"").unwrap();
+        let mut s = build_scene(&cfg, &[kb], Path::new("none")).unwrap();
+        // A mage at full health and half mana.
+        let state = WowState { active: true, class_id: 8, health: 1.0, power: 0.5, ..WowState::default() };
+        s.render(0.0, 0.05, &state, 1.0);
+        let c = &s.devices[0].colors;
+        let at = |row: u32, col: u32| c[(row * w + col) as usize];
+        let top = at(0, 20);
+        assert!(top.g > 200 && top.r < 60, "top row: full health, green {top:?}");
+        let mana = at(5, 2);
+        assert!(mana.b > 200 && mana.g < 150, "bottom row, left: mana blue {mana:?}");
+        let empty = at(5, 20);
+        assert!(empty.b < 120, "bottom row, right: mana not that far {empty:?}");
+    }
+
+    /// A class with its own settings gets them once it is played.
+    #[test]
+    fn wow_uses_class_settings() {
+        let cfg: Config = toml::from_str(
+            "[effect]
+name = \"static\"
+[wow.params]
+ambient = 0.8
+[wow.class.warlock]
+ambient = 0.2",
+        )
+        .unwrap();
+        let mut fan = ctrl(0, "Fan", 1);
+        fan.device_type = 4;
+        let mut s = build_scene(&cfg, &[fan], Path::new("none")).unwrap();
+        let glow = |s: &mut Scene, class_id: u8| {
+            let state = WowState { active: true, class_id, health: 1.0, ..WowState::default() };
+            s.use_class(&cfg, Path::new("none"), state.class_name());
+            s.render(0.0, 0.05, &state, 1.0);
+            let c = s.devices[0].colors[0];
+            c.r as u32 + c.g as u32 + c.b as u32
+        };
+        let mage = glow(&mut s, 8);
+        let warlock = glow(&mut s, 9);
+        assert!(warlock * 2 < mage, "warlock dimmer ({warlock}) than mage ({mage})");
+        assert_eq!(s.game_class, "warlock");
     }
 
     #[test]

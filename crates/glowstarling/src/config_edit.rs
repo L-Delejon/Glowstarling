@@ -25,28 +25,100 @@ fn write_whole(path: &Path, text: &str) -> Result<()> {
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
 }
 
+/// Where effect and brightness changes go: the active profile's entry, or the
+/// top of the config when no profile is in use.
+fn look(doc: &mut DocumentMut) -> &mut Table {
+    let active = doc.get("active_profile").and_then(Item::as_str).unwrap_or_default().to_string();
+    let index = (!active.is_empty())
+        .then(|| doc.get("profile")?.as_array_of_tables()?.iter().position(|t| profile_name(t) == Some(&active)))
+        .flatten();
+    match index {
+        Some(i) => doc["profile"].as_array_of_tables_mut().and_then(|l| l.get_mut(i)).expect("found above"),
+        None => doc.as_table_mut(),
+    }
+}
+
+fn profile_name(t: &Table) -> Option<&str> {
+    t.get("name").and_then(Item::as_str)
+}
+
+/// The `[effect]` table of `t`, made if missing.
+fn effect_table(t: &mut Table) -> &mut Table {
+    if !t.get("effect").is_some_and(Item::is_table) {
+        t["effect"] = Item::Table(Table::new());
+    }
+    t["effect"].as_table_mut().expect("made above")
+}
+
 /// Picks the effect for every device that doesn't choose its own.
 /// The previous effect's settings are dropped: they rarely fit another effect.
 pub fn set_effect(path: &Path, name: &str) -> Result<()> {
     edit(path, |doc| {
-        if !doc.get("effect").is_some_and(Item::is_table) {
-            doc["effect"] = Item::Table(Table::new());
-        }
-        let effect = &mut doc["effect"];
+        let effect = effect_table(look(doc));
         effect["name"] = value(name);
-        if let Some(t) = effect.as_table_mut() {
-            t.remove("params");
-        }
+        effect.remove("params");
     })
 }
 
 /// Replaces the settings of the effect for every device.
 pub fn set_effect_params(path: &Path, params: &toml::Table) -> Result<()> {
     edit(path, |doc| {
-        if !doc.get("effect").is_some_and(Item::is_table) {
-            doc["effect"] = Item::Table(Table::new());
+        effect_table(look(doc))["params"] = Item::Table(to_table(params));
+    })
+}
+
+/// Switches to the profile called `name`, or back to the main settings with `None`.
+pub fn use_profile(path: &Path, name: Option<&str>) -> Result<()> {
+    edit(path, |doc| match name {
+        Some(n) => doc["active_profile"] = value(n),
+        None => {
+            doc.remove("active_profile");
         }
-        doc["effect"]["params"] = Item::Table(to_table(params));
+    })
+}
+
+/// Saves the look in use now (effect, its settings, brightness) as the profile
+/// `name`, replacing one of that name, and switches to it.
+pub fn save_profile(path: &Path, name: &str) -> Result<()> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "give the profile a name");
+    let cfg = crate::config::Config::load(path)?;
+    edit(path, |doc| {
+        let mut t = Table::new();
+        t["name"] = value(name);
+        t["brightness"] = value((cfg.brightness as f64 * 100.0).round() / 100.0);
+        let mut effect = Table::new();
+        effect["name"] = value(cfg.effect.name.as_str());
+        if !cfg.effect.params.is_empty() {
+            effect["params"] = Item::Table(to_table(&cfg.effect.params));
+        }
+        t["effect"] = Item::Table(effect);
+        if !doc.get("profile").is_some_and(Item::is_array_of_tables) {
+            doc.insert("profile", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        if let Some(list) = doc["profile"].as_array_of_tables_mut() {
+            let found = list.iter().position(|p| profile_name(p) == Some(name));
+            match found {
+                Some(i) => *list.get_mut(i).expect("found above") = t,
+                None => list.push(t),
+            }
+        }
+        doc["active_profile"] = value(name);
+    })
+}
+
+/// Deletes the profile called `name`; if it was in use, the main settings come back.
+pub fn delete_profile(path: &Path, name: &str) -> Result<()> {
+    edit(path, |doc| {
+        if let Some(list) = doc.get_mut("profile").and_then(Item::as_array_of_tables_mut) {
+            list.retain(|p| profile_name(p) != Some(name));
+            if list.is_empty() {
+                doc.remove("profile");
+            }
+        }
+        if doc.get("active_profile").and_then(Item::as_str) == Some(name) {
+            doc.remove("active_profile");
+        }
     })
 }
 
@@ -65,6 +137,36 @@ pub fn set_wow(path: &Path, enabled: Option<bool>, takeover: Option<bool>) -> Re
     })
 }
 
+/// Replaces the WoW effect's settings for every class (`class` `None`), or the
+/// ones a class has of its own; empty settings remove a class's own.
+pub fn set_wow_params(path: &Path, class: Option<&str>, params: &toml::Table) -> Result<()> {
+    if let Some(c) = class {
+        anyhow::ensure!(!c.is_empty() && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'), "unknown class {c:?}");
+    }
+    edit(path, |doc| {
+        if !doc.get("wow").is_some_and(Item::is_table) {
+            doc["wow"] = Item::Table(Table::new());
+        }
+        let Some(wow) = doc["wow"].as_table_mut() else { return };
+        match class {
+            None => wow["params"] = Item::Table(to_table(params)),
+            Some(c) => {
+                if !wow.get("class").is_some_and(Item::is_table) {
+                    let mut t = Table::new();
+                    t.set_implicit(true);
+                    wow["class"] = Item::Table(t);
+                }
+                let Some(classes) = wow["class"].as_table_mut() else { return };
+                if params.is_empty() {
+                    classes.remove(c);
+                } else {
+                    classes[c] = Item::Table(to_table(params));
+                }
+            }
+        }
+    })
+}
+
 /// A change to one device, as the settings page sends it.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct DeviceEdit {
@@ -77,6 +179,12 @@ pub struct DeviceEdit {
     pub config_location: Option<String>,
     pub rect: Option<Rect>,
     pub enabled: Option<bool>,
+    /// The device's own brightness, 0.0 to 1.0.
+    #[serde(default)]
+    pub brightness: Option<f32>,
+    /// Red, green and blue balance, 0.0 to 1.0 each.
+    #[serde(default)]
+    pub balance: Option<[f32; 3]>,
 }
 
 /// Places, sizes, enables or disables a device. Changes the entry that applies to it,
@@ -138,6 +246,15 @@ fn apply_device(list: &mut ArrayOfTables, d: &DeviceEdit) {
         if let Some(e) = d.enabled {
             entry["enabled"] = value(e);
         }
+        let level = |v: f32| (v.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0;
+        if let Some(b) = d.brightness {
+            entry["brightness"] = value(level(b));
+        }
+        if let Some(rgb) = d.balance {
+            for (key, v) in ["red", "green", "blue"].into_iter().zip(rgb) {
+                entry[key] = value(level(v));
+            }
+        }
     }
 }
 
@@ -156,10 +273,15 @@ fn to_table(params: &toml::Table) -> Table {
     t
 }
 
+/// Sets a yes/no setting at the top of the config, such as `off_while_away`.
+pub fn set_flag(path: &Path, key: &str, on: bool) -> Result<()> {
+    edit(path, |doc| doc[key] = value(on))
+}
+
 pub fn set_brightness(path: &Path, brightness: f32) -> Result<()> {
     // Round so the file shows 0.75, not 0.75000001.
     let b = (brightness.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0;
-    edit(path, |doc| doc["brightness"] = value(b))
+    edit(path, |doc| look(doc)["brightness"] = value(b))
 }
 
 #[cfg(test)]
@@ -187,6 +309,34 @@ mod tests {
     }
 
     #[test]
+    fn profiles_take_their_own_changes() {
+        let dir = std::env::temp_dir().join(format!("glowstarling-edit3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, DEFAULT_CONFIG).unwrap();
+
+        set_brightness(&path, 0.8).unwrap();
+        save_profile(&path, "Work").unwrap();
+        // Changes now go to the profile; the main settings keep theirs.
+        set_effect(&path, "static").unwrap();
+        set_brightness(&path, 0.3).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!((cfg.effect.name.as_str(), cfg.brightness), ("static", 0.3));
+
+        use_profile(&path, None).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!((cfg.effect.name.as_str(), cfg.brightness), ("rainbow_wave", 0.8));
+
+        use_profile(&path, Some("Work")).unwrap();
+        assert_eq!(Config::load(&path).unwrap().effect.name, "static");
+        delete_profile(&path, "Work").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(cfg.profiles.is_empty() && cfg.active_profile.is_empty());
+        assert_eq!(cfg.effect.name, "rainbow_wave");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn devices_params_and_wow_edits() {
         let dir = std::env::temp_dir().join(format!("glowstarling-edit2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -201,6 +351,13 @@ mod tests {
         params.insert("color".into(), toml::Value::String("#00ff00".into()));
         set_effect_params(&path, &params).unwrap();
         set_wow(&path, None, Some(false)).unwrap();
+        let mut dim = toml::Table::new();
+        dim.insert("ambient".into(), toml::Value::Float(0.3));
+        set_wow_params(&path, Some("warlock"), &dim).unwrap();
+        set_wow_params(&path, Some("mage"), &dim).unwrap();
+        set_wow_params(&path, Some("mage"), &toml::Table::new()).unwrap();
+        assert!(set_wow_params(&path, Some("x]
+[evil"), &dim).is_err());
 
         // The fan entry keeps its zones when moved.
         let rect = Rect { x: 0.25, y: 0.5, w: 0.2, h: 0.3 };
@@ -211,6 +368,8 @@ mod tests {
             config_location: None,
             rect: Some(rect),
             enabled: None,
+            brightness: Some(0.5),
+            balance: Some([1.0, 0.9, 0.754]),
         };
         set_device(&path, &fan).unwrap();
         // One of two identical RAM sticks gets its own entry, ahead of the shared one.
@@ -221,6 +380,8 @@ mod tests {
             config_location: None,
             rect: None,
             enabled: Some(false),
+            brightness: None,
+            balance: None,
         };
         set_device(&path, &ram).unwrap();
         // A new device gets an entry too.
@@ -231,6 +392,8 @@ mod tests {
             config_location: None,
             rect: Some(rect),
             enabled: None,
+            brightness: None,
+            balance: None,
         };
         set_device(&path, &kb).unwrap();
 
@@ -239,9 +402,13 @@ mod tests {
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.effect.params["color"].as_str(), Some("#00ff00"));
         assert!(!cfg.wow.takeover);
+        assert_eq!(cfg.wow.params_for("warlock")["ambient"].as_float(), Some(0.3));
+        assert!(!cfg.wow.classes.contains_key("mage"), "emptied class removed");
         let fan = cfg.device_for("Corsair Commander Core", "").unwrap();
         assert_eq!((fan.x, fan.width), (Some(0.25), Some(0.2)));
         assert_eq!(fan.zones["Fan 1"], 8);
+        assert_eq!((fan.brightness, fan.blue), (Some(0.5), Some(0.75)));
+        assert_eq!(fan.gain(), [0.5, 0.45, 0.375]);
         assert!(!cfg.device_for("Corsair Vengeance", "I2C, address 0x59").unwrap().enabled);
         assert!(cfg.device_for("Corsair Vengeance", "I2C, address 0x5B").unwrap().enabled, "the other stick:\n{text}");
         assert_eq!(cfg.device_for("Apex Pro", "").unwrap().y, Some(0.5));

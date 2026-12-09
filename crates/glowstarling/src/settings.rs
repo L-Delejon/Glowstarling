@@ -5,6 +5,7 @@
 use crate::config::{self, Config};
 use crate::config_edit::{self, DeviceEdit};
 use crate::effects;
+use crate::generator;
 use crate::engine::Control;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -182,10 +183,64 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
             config_edit::set_wow(path, b["enabled"].as_bool(), b["takeover"].as_bool())?;
             Ok(json!({}))
         }
+        ("POST", "/api/wow_params") => {
+            let b = body()?;
+            let class = b["class"].as_str().filter(|c| !c.is_empty());
+            let params: toml::Table =
+                serde_json::from_value(b["params"].clone()).context("reading the WoW settings")?;
+            config_edit::set_wow_params(path, class, &params)?;
+            Ok(json!({}))
+        }
         ("POST", "/api/devices") => {
             let edits: Vec<DeviceEdit> = serde_json::from_value(body()?).context("reading the device changes")?;
             config_edit::set_devices(path, &edits)?;
             Ok(json!({}))
+        }
+        ("POST", "/api/test_white") => {
+            let slot = body()?["slot"].as_u64().context("no device")?;
+            ctx.control.test_white(slot as usize);
+            Ok(json!({}))
+        }
+        ("POST", "/api/profile") => {
+            let b = body()?;
+            let name = b["name"].as_str().map(str::to_string);
+            match b["action"].as_str().unwrap_or("use") {
+                "use" => config_edit::use_profile(path, name.as_deref().filter(|n| !n.is_empty()))?,
+                "save" => config_edit::save_profile(path, name.as_deref().context("no profile name")?)?,
+                "delete" => config_edit::delete_profile(path, name.as_deref().context("no profile name")?)?,
+                other => bail!("unknown profile action {other:?}"),
+            }
+            ctx.control.lights_off.store(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({}))
+        }
+        ("POST", "/api/generate") => {
+            // A new random effect, written to `generated.lua` (each Generate
+            // replaces it) and shown at once.
+            let b = body()?;
+            let mut recipe: generator::Recipe = serde_json::from_value(b).context("reading the recipe")?;
+            if recipe.seed == 0 {
+                recipe.seed = random_seed();
+            }
+            let name = generator::name_for(&recipe);
+            let code = generator::generate(&recipe, &name)?;
+            std::fs::create_dir_all(&ctx.effects_dir)?;
+            std::fs::write(ctx.effects_dir.join(format!("{GENERATED}.lua")), code)?;
+            config_edit::set_effect(path, GENERATED)?;
+            ctx.control.lights_off.store(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({ "name": name, "seed": recipe.seed }))
+        }
+        ("POST", "/api/keep_generated") => {
+            // Keep the generated effect under its own name, so the next Generate
+            // doesn't replace it.
+            let b = body()?;
+            let recipe: generator::Recipe = serde_json::from_value(b["recipe"].clone()).context("reading the recipe")?;
+            let name = b["name"].as_str().unwrap_or_default();
+            let code = generator::generate(&recipe, name)?;
+            let id = free_effect_id(&ctx.effects_dir, &effect_id_from(name));
+            std::fs::write(ctx.effects_dir.join(format!("{id}.lua")), code)?;
+            config_edit::set_effect(path, &id)?;
+            let _ = std::fs::remove_file(ctx.effects_dir.join(format!("{GENERATED}.lua")));
+            Ok(json!({ "id": id }))
         }
         ("POST", "/api/lights") => {
             let off = !body()?["on"].as_bool().unwrap_or(true);
@@ -210,6 +265,42 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
     }
 }
 
+/// The id (file name) of the generator's latest, not yet kept, effect.
+const GENERATED: &str = "generated";
+
+fn random_seed() -> u64 {
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.finish() % 1_000_000_000 + 1
+}
+
+/// A file name for an effect called `name`: lowercase letters, digits and `_`.
+fn effect_id_from(name: &str) -> String {
+    let mut id = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.ends_with('_') && !id.is_empty() {
+            id.push('_');
+        }
+    }
+    let id = id.trim_end_matches('_').chars().take(40).collect::<String>();
+    if id.is_empty() { "my_effect".into() } else { id }
+}
+
+/// `id`, or `id_2`, `id_3`... if an effect (built-in or yours) already has it.
+fn free_effect_id(dir: &std::path::Path, id: &str) -> String {
+    let taken: Vec<String> = effects::available(dir).into_iter().map(|e| e.id).collect();
+    let mut n = 1;
+    loop {
+        let candidate = if n == 1 { id.to_string() } else { format!("{id}_{n}") };
+        if candidate != GENERATED && !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn state(ctx: &Context_) -> Result<Value> {
     let cfg = Config::load(&ctx.config_path).unwrap_or_default();
     let effects: Vec<Value> = effects::available(&ctx.effects_dir)
@@ -223,12 +314,37 @@ fn state(ctx: &Context_) -> Result<Value> {
     Ok(json!({
         "effect": { "name": cfg.effect.name, "params": cfg.effect.params },
         "brightness": cfg.brightness,
+        "profiles": cfg.profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "profile": cfg.profile().map(|p| p.name.clone()),
         "fps": cfg.fps,
-        "wow": { "enabled": cfg.wow.enabled, "takeover": cfg.wow.takeover, "status": status.wow },
+        "wow": {
+            "enabled": cfg.wow.enabled,
+            "takeover": cfg.wow.takeover,
+            "status": status.wow,
+            "class": status.wow_class,
+            "params": cfg.wow.params,
+            "classes": cfg.wow.classes,
+        },
         "lights_on": !ctx.control.lights_off.load(std::sync::atomic::Ordering::Relaxed),
         "connected": status.connected,
         "problem": status.problem,
         "effects": effects,
+        "patterns": generator::PATTERNS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
         "devices": ctx.control.layout(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effect_names_become_safe_file_names() {
+        assert_eq!(effect_id_from("Velvet Tide"), "velvet_tide");
+        assert_eq!(effect_id_from(r"  ../..\evil: name!! "), "evil_name");
+        assert_eq!(effect_id_from("???"), "my_effect");
+        // Built-in names are taken, so a kept effect never hides one.
+        assert_eq!(free_effect_id(std::path::Path::new("none"), "fire"), "fire_2");
+        assert_eq!(free_effect_id(std::path::Path::new("none"), "generated"), "generated_2");
+    }
 }

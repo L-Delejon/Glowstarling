@@ -90,6 +90,31 @@ height = 0.3
 name = "wow"
 ```
 
+More settings, all optional:
+
+```toml
+start_openrgb = true       # start OpenRGB (as administrator) if it isn't running
+off_while_away = true      # lights off while the PC is locked or asleep
+check_for_updates = true   # ask GitHub once a day whether a new version is out
+
+active_profile = "Work"    # profiles: an effect and brightness under a name,
+[[profile]]                # picked from the tray menu or the settings page
+name = "Work"
+brightness = 0.3
+[profile.effect]
+name = "static"
+
+[[device]]
+match = "QCK Prism"
+brightness = 0.6           # this device only
+red = 1.0                  # color balance, for LEDs that run too blue or too green
+green = 0.85
+blue = 0.7
+```
+
+The settings page has an **Adjust** panel per device for brightness and color
+balance; while you move a slider the device shows white, so you can match it to the rest.
+
 Devices you don't list are stacked on the canvas automatically. Set
 `enabled = false` on a device to leave it alone. Two devices with the same name
 (RAM sticks) are told apart with `location = "address 0x59"` (see `glowstarling devices`).
@@ -98,7 +123,35 @@ light up the way they stand.
 
 ## Effects
 
-Built in: `static`, `breathing`, `rainbow_wave`, `spectrum_cycle`, `color_wave`, `wow`.
+Built in:
+
+| Effect | What it does |
+|---|---|
+| `static`, `breathing`, `spectrum_cycle` | one color, a slow pulse, all colors in turn |
+| `rainbow_wave`, `color_wave` | colors flowing across your setup |
+| `spiral` | a rainbow spiral turning around the middle |
+| `comet`, `visor`, `marquee` | a comet with a tail, a sweeping scanner bar, chasing theater lights |
+| `starry_night`, `digital_rain` | twinkling stars, falling streaks of code |
+| `fire`, `aurora`, `lightning` | flames rising from the bottom, northern lights, a thunderstorm |
+| `police` | red and blue emergency lights |
+| `screen_ambience` | each device takes the colors of the part of the screen it sits under |
+| `audio_visualizer` | an equalizer that moves with whatever your PC is playing |
+| `typing_ripple` | ripples spreading from each key you press |
+| `wow` | World of Warcraft (below) |
+
+Screen and sound are only read while an effect that uses them is on.
+
+### Make your own, no code needed
+
+In the settings page, **Create an effect**: pick up to five colors (or press
+**Random colors**), a pattern (waves, flowing colors, pulse, twinkle, rings,
+spiral, chase, plasma, rain) and press **Generate**. Each press makes a new effect
+from them and shows it on your devices right away. Press **Keep it** to add the one
+you like to your effects, under a name you choose. It's an ordinary Lua file in
+your effects folder: change its colors and speed in the settings page, or open it
+and tinker.
+
+### Writing effects
 
 Effects are small Lua scripts. Put your own in `%APPDATA%\Glowstarling\effects\`;
 a file with the same name as a built-in effect replaces it. Glowstarling reloads them
@@ -118,10 +171,21 @@ end
 ```
 
 `x, y` is the LED's spot on the whole canvas; `lx, ly` its spot inside its own
-device. Helpers: `hsv(h, s, v)`, `color("#rrggbb")`, `mix`, `mix_rgb`, `clamp`,
-`smoothstep`, `pulse(t, period)`. Also available: `params`, `device_type`
-(`"keyboard"`, `"ram"`, ...) and the `wow` table. Set `static = true` in
-`effect` for effects that never change; Glowstarling then sends them once and goes idle.
+device. A fifth and sixth argument, `zx, zy`, give its spot inside its own zone
+(a keyboard's key grid, without its underglow or logo). Helpers: `hsv(h, s, v)`,
+`color("#rrggbb")`, `mix`, `mix_rgb`, `clamp`, `smoothstep`, `pulse(t, period)`,
+`hash(n)` and `hash2(x, y)` (steady random numbers), `noise(x, y)` and `fbm(x, y)`
+(smooth random hills), and `ASPECT` (the canvas's width over height). Also
+available: `params`, `device_type` (`"keyboard"`, `"ram"`, ...), the `wow` table, and:
+
+- `screen.color(x, y)`: the screen's color around a spot, as r, g, b
+- `audio.level`, `audio.bass`, `audio.mid`, `audio.treble` and `audio.bands[1..16]`, 0 to 1
+- `keys.hits`: recent key presses, each with `x`, `y` and `age` in seconds
+
+In `effect`, `static = true` marks effects that never change (sent once, then
+Glowstarling goes idle), `uniform = true` effects that give a whole device one
+color (`pixel` runs once per device), and `fps = 15` a slower frame rate the
+effect is happy with. All three save CPU.
 
 Effects run in a sandbox: no file, network or system access.
 
@@ -135,9 +199,16 @@ Glowstarling is made for WoW Forever.
    your normal effect comes back when you leave the game. Set `takeover = false`
    under `[wow]` to turn that off, and use the `wow` effect only where you choose.
 
-Keyboards show health and power as bars; other devices glow in your class color.
-Combat tints everything red, low health pulses deep red faster as it drops, death
-goes grey, level-ups send a gold sweep, and DBM/BigWigs warnings flash orange.
+Keyboards show health and power as bars (health on the top rows of keys, power
+on the bottom rows); other devices glow in your class color. Combat tints
+everything red, low health pulses deep red faster as it drops, a target under 20%
+health makes the lights throb (time to execute), death goes grey, level-ups send a
+gold sweep, and DBM/BigWigs warnings flash orange. Procs sparkle, a long buff
+running out pulses blue, and a ready check blinks yellow.
+
+Each class can have its own look: in the settings page, pick the class under
+**Settings for** and change what you like; it applies to every character of that
+class (in the config: `[wow.class.warlock]`).
 
 Spells get a look by kind, for all nine of WoW Forever's classes. The addon's
 `Spells.lua` lists each class's spells by kind, with Classic's spell names plus
@@ -192,6 +263,13 @@ programs and the WoW addon:
 ```
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
+
+To sign it, set `GLOWSTARLING_SIGN_THUMBPRINT` (a code-signing certificate in your
+certificate store) or `GLOWSTARLING_SIGN_PFX` and `GLOWSTARLING_SIGN_PASSWORD`
+first; `GLOWSTARLING_SIGN_TIMESTAMP` picks the timestamp server. The script then
+signs the programs and the setup with `signtool` from the Windows SDK.
+
+`glowstarling check-update` asks GitHub whether a newer version is out.
 
 ## License
 

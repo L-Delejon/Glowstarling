@@ -4,22 +4,29 @@
 //!
 //! ```lua
 //! effect = { name = "My Effect", static = false, params = { speed = 1.0 } }
+//! -- Optional: uniform = true when every LED shows the same color (pixel() is
+//! -- then asked once per device), fps = 15 for slow effects that need fewer frames.
 //! function frame(t, dt) end              -- optional, once per frame
-//! function pixel(x, y, lx, ly)           -- required, once per LED
+//! function pixel(x, y, lx, ly, zx, zy)   -- required, once per LED
 //!   return r, g, b                       -- 0.0 to 1.0
 //! end
 //! ```
 //!
 //! `x, y` are the LED's position on the whole canvas, `lx, ly` its position inside
-//! its own device; all four run from 0.0 to 1.0. Scripts get a sandbox with only
+//! its own device, `zx, zy` inside its own zone (a keyboard's key grid, say); all
+//! run from 0.0 to 1.0. Scripts get a sandbox with only
 //! the `math`, `string` and `table` libraries, plus the helpers in `prelude.lua`,
-//! the `params` table, `device_type`, and the `wow` table.
+//! the `params` table, `device_type`, and the `wow` table. Effects that use them
+//! also get `screen.color(x, y)`, `audio` (`level`, `bass`, `mid`, `treble`,
+//! `bands[1..16]`) and `keys.hits` (recent key presses: `x`, `y`, `age`); see
+//! `inputs.rs`.
 
+use crate::inputs::{InputState, Needs};
 use crate::layout::LedPos;
 use crate::wow::WowState;
 use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -36,6 +43,19 @@ const BUILTIN: &[(&str, &str)] = &[
     ("rainbow_wave", include_str!("../effects/rainbow_wave.lua")),
     ("spectrum_cycle", include_str!("../effects/spectrum_cycle.lua")),
     ("color_wave", include_str!("../effects/color_wave.lua")),
+    ("screen_ambience", include_str!("../effects/screen_ambience.lua")),
+    ("audio_visualizer", include_str!("../effects/audio_visualizer.lua")),
+    ("typing_ripple", include_str!("../effects/typing_ripple.lua")),
+    ("starry_night", include_str!("../effects/starry_night.lua")),
+    ("fire", include_str!("../effects/fire.lua")),
+    ("digital_rain", include_str!("../effects/digital_rain.lua")),
+    ("visor", include_str!("../effects/visor.lua")),
+    ("comet", include_str!("../effects/comet.lua")),
+    ("marquee", include_str!("../effects/marquee.lua")),
+    ("lightning", include_str!("../effects/lightning.lua")),
+    ("aurora", include_str!("../effects/aurora.lua")),
+    ("police", include_str!("../effects/police.lua")),
+    ("spiral", include_str!("../effects/spiral.lua")),
     ("wow", include_str!("../effects/wow.lua")),
 ];
 
@@ -88,11 +108,21 @@ pub struct Effect {
     frame: Option<Function>,
     pixel: Function,
     wow: Table,
+    audio: Table,
+    keys: Table,
+    /// The screen colors `screen.color` reads.
+    screen: Rc<RefCell<InputState>>,
+    /// Inputs the effect reads.
+    pub needs: Needs,
     /// When the script running now must stop by.
     deadline: Rc<Cell<Instant>>,
     pub id: String,
     pub name: String,
     pub is_static: bool,
+    /// Every LED shows the same color: `pixel` is asked once per device.
+    pub uniform: bool,
+    /// Frames per second the effect needs, if fewer than the configured rate.
+    pub fps: Option<u32>,
     /// The settings the effect offers, with their default values.
     pub defaults: toml::Table,
 }
@@ -120,6 +150,30 @@ impl Effect {
         lua.load(PRELUDE).set_name("prelude").exec().map_err(|e| anyhow!("{}: {e}", ctx("prelude")))?;
         let wow = lua.create_table().map_err(lua_err)?;
         lua.globals().set("wow", &wow).map_err(lua_err)?;
+        let screen = Rc::new(RefCell::new(InputState::default()));
+        let screen_table = lua.create_table().map_err(lua_err)?;
+        let grid = screen.clone();
+        let color = lua
+            .create_function(move |_, (x, y): (f32, f32)| {
+                let [r, g, b] = grid.borrow().screen_color(x, y);
+                Ok((r, g, b))
+            })
+            .map_err(lua_err)?;
+        screen_table.set("color", color).map_err(lua_err)?;
+        lua.globals().set("screen", screen_table).map_err(lua_err)?;
+        let audio = lua.create_table().map_err(lua_err)?;
+        let bands = lua.create_table().map_err(lua_err)?;
+        for i in 1..=crate::inputs::BANDS {
+            bands.set(i, 0.0).map_err(lua_err)?;
+        }
+        audio.set("bands", bands).map_err(lua_err)?;
+        for k in ["level", "bass", "mid", "treble"] {
+            audio.set(k, 0.0).map_err(lua_err)?;
+        }
+        lua.globals().set("audio", &audio).map_err(lua_err)?;
+        let keys = lua.create_table().map_err(lua_err)?;
+        keys.set("hits", lua.create_table().map_err(lua_err)?).map_err(lua_err)?;
+        lua.globals().set("keys", &keys).map_err(lua_err)?;
         lua.globals().set("device_type", "").map_err(lua_err)?;
         lua.load(&src.code).set_name(src.id.as_str()).exec().map_err(|e| anyhow!("{}: {e}", ctx("loading")))?;
 
@@ -132,6 +186,13 @@ impl Effect {
                 m.get::<Option<Table>>("params").map_err(lua_err)?,
             ),
             None => (src.id.clone(), false, None),
+        };
+        let (uniform, fps) = match &meta {
+            Some(m) => (
+                m.get::<Option<bool>>("uniform").map_err(lua_err)?.unwrap_or(false),
+                m.get::<Option<u32>>("fps").map_err(lua_err)?.map(|f| f.clamp(1, 144)),
+            ),
+            None => (false, None),
         };
 
         let merged = lua.create_table().map_err(lua_err)?;
@@ -161,14 +222,31 @@ impl Effect {
             .with_context(|| ctx("it does not define pixel(x, y, lx, ly)"))?;
         let frame: Option<Function> = globals.get("frame").map_err(lua_err)?;
 
-        Ok(Effect { lua, frame, pixel, wow, deadline, id: src.id.clone(), name, is_static, defaults: default_values })
+        Ok(Effect {
+            lua,
+            frame,
+            pixel,
+            wow,
+            audio,
+            keys,
+            screen,
+            needs: Needs::of(&src.code),
+            deadline,
+            id: src.id.clone(),
+            name,
+            is_static,
+            uniform,
+            fps,
+            defaults: default_values,
+        })
     }
 
     /// Runs once per frame, before any `pixel` calls. The frame's time limit
     /// covers those calls too.
-    pub fn begin_frame(&self, t: f64, dt: f64, wow: &WowState) -> Result<()> {
+    pub fn begin_frame(&self, t: f64, dt: f64, wow: &WowState, inputs: &InputState) -> Result<()> {
         self.deadline.set(Instant::now() + TIME_LIMIT);
         self.update_wow(wow).map_err(lua_err)?;
+        self.update_inputs(inputs).map_err(lua_err)?;
         if let Some(f) = &self.frame {
             f.call::<()>((t, dt)).map_err(|e| anyhow!("effect {:?} frame(): {e}", self.id))?;
         }
@@ -182,9 +260,38 @@ impl Effect {
     pub fn pixel(&self, p: LedPos) -> Result<[f32; 3]> {
         let (r, g, b) = self
             .pixel
-            .call::<(Option<f32>, Option<f32>, Option<f32>)>((p.x, p.y, p.lx, p.ly))
+            .call::<(Option<f32>, Option<f32>, Option<f32>)>((p.x, p.y, p.lx, p.ly, p.zx, p.zy))
             .map_err(|e| anyhow!("effect {:?} pixel(): {e}", self.id))?;
         Ok([r.unwrap_or(0.0), g.unwrap_or(0.0), b.unwrap_or(0.0)])
+    }
+
+    fn update_inputs(&self, inputs: &InputState) -> mlua::Result<()> {
+        if self.needs.screen {
+            self.screen.borrow_mut().screen.clone_from(&inputs.screen);
+        }
+        if self.needs.audio {
+            let a = &inputs.audio;
+            self.audio.set("level", a.level)?;
+            self.audio.set("bass", a.bass)?;
+            self.audio.set("mid", a.mid)?;
+            self.audio.set("treble", a.treble)?;
+            let bands: Table = self.audio.get("bands")?;
+            for (i, v) in a.bands.iter().enumerate() {
+                bands.raw_set(i + 1, *v)?;
+            }
+        }
+        if self.needs.keys {
+            let hits = self.lua.create_table()?;
+            for (i, h) in inputs.hits.iter().enumerate() {
+                let t = self.lua.create_table()?;
+                t.raw_set("x", h.x)?;
+                t.raw_set("y", h.y)?;
+                t.raw_set("age", h.age)?;
+                hits.raw_set(i + 1, t)?;
+            }
+            self.keys.set("hits", hits)?;
+        }
+        Ok(())
     }
 
     fn update_wow(&self, s: &WowState) -> mlua::Result<()> {
@@ -334,8 +441,8 @@ mod tests {
         let err = Effect::load(&src("while true do end"), &toml::Table::new()).err().unwrap();
         assert!(format!("{err:#}").contains("took longer"), "{err:#}");
         let fx = Effect::load(&src("function pixel() while true do end end"), &toml::Table::new()).unwrap();
-        fx.begin_frame(0.0, 0.0, &WowState::default()).unwrap();
-        let p = LedPos { x: 0.0, y: 0.0, lx: 0.0, ly: 0.0 };
+        fx.begin_frame(0.0, 0.0, &WowState::default(), &Default::default()).unwrap();
+        let p = LedPos::default();
         assert!(fx.pixel(p).is_err());
     }
 
@@ -349,7 +456,7 @@ mod tests {
     }
 
     fn pos(x: f32) -> LedPos {
-        LedPos { x, y: 0.5, lx: x, ly: 0.5 }
+        LedPos { x, y: 0.5, lx: x, ly: 0.5, zx: x, zy: 0.5 }
     }
 
     #[test]
@@ -359,7 +466,7 @@ mod tests {
             let fx = Effect::load(&src, &toml::Table::new()).unwrap();
             for active in [false, true] {
                 let wow = WowState { active, health: 0.2, ..WowState::default() };
-                fx.begin_frame(1.5, 0.033, &wow).unwrap();
+                fx.begin_frame(1.5, 0.033, &wow, &Default::default()).unwrap();
                 for dt in ["keyboard", "led strip"] {
                     fx.set_device_type(dt).unwrap();
                     for i in 0..10 {
@@ -371,6 +478,41 @@ mod tests {
         }
     }
 
+    /// The screen, the sound and key presses reach the effects that read them.
+    #[test]
+    fn input_effects_follow_their_inputs() {
+        use crate::inputs::{GRID_H, GRID_W, Hit, InputState};
+        let load = |id: &str| Effect::load(&find(Path::new("none"), id).unwrap(), &toml::Table::new()).unwrap();
+        let at = |x: f32, y: f32| LedPos { x, y, lx: 0.5, ly: 0.5, ..Default::default() };
+        let calm = WowState::default();
+
+        let screen = load("screen_ambience");
+        assert!(screen.needs.screen && !screen.needs.audio);
+        let red = InputState { screen: vec![[0.8, 0.1, 0.1]; GRID_W * GRID_H], ..Default::default() };
+        screen.begin_frame(0.0, 0.0, &calm, &red).unwrap();
+        let c = screen.pixel(at(0.3, 0.3)).unwrap();
+        assert!(c[0] > 0.7 && c[1] < 0.1, "screen red {c:?}");
+
+        let audio = load("audio_visualizer");
+        assert!(audio.needs.audio);
+        let mut loud_bass = InputState::default();
+        loud_bass.audio.bands[0] = 1.0;
+        loud_bass.audio.bands[1] = 1.0;
+        audio.begin_frame(0.0, 0.0, &calm, &loud_bass).unwrap();
+        let low = audio.pixel(at(0.0, 0.5)).unwrap();
+        let high = audio.pixel(at(1.0, 0.5)).unwrap();
+        assert!(low.iter().sum::<f32>() > 4.0 * high.iter().sum::<f32>(), "bass side {low:?} vs {high:?}");
+
+        let ripple = load("typing_ripple");
+        assert!(ripple.needs.keys);
+        let typed = InputState { hits: vec![Hit { x: 0.5, y: 0.5, age: 0.5 }], ..Default::default() };
+        ripple.begin_frame(0.0, 0.0, &calm, &typed).unwrap();
+        // The ring is 0.3 canvas heights out after half a second.
+        let on_ring = ripple.pixel(at(0.5, 0.8)).unwrap();
+        let far = ripple.pixel(at(0.0, 0.0)).unwrap();
+        assert!(on_ring[2] > far[2] + 0.3, "ring {on_ring:?} vs {far:?}");
+    }
+
     #[test]
     fn config_params_override_defaults() {
         let src = find(Path::new("none"), "static").unwrap();
@@ -378,7 +520,7 @@ mod tests {
         params.insert("color".into(), toml::Value::String("#00ff00".into()));
         let fx = Effect::load(&src, &params).unwrap();
         assert!(fx.is_static);
-        fx.begin_frame(0.0, 0.0, &WowState::default()).unwrap();
+        fx.begin_frame(0.0, 0.0, &WowState::default(), &Default::default()).unwrap();
         let [r, g, b] = fx.pixel(pos(0.5)).unwrap();
         assert!(r < 0.01 && g > 0.99 && b < 0.01);
     }
