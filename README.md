@@ -30,8 +30,15 @@ Windows 11, and only runs while the window is open: close it and it's gone.
    administrator rights) in `%LOCALAPPDATA%\Programs\Glowstarling`, adds it to the
    Start menu, starts it in the notification area and sets it to start with
    Windows. If WoW Forever is installed, it offers to add the WoW addon too, and
-   it tells you if OpenRGB isn't running yet. Run a newer setup to update; your
-   settings stay. To remove Glowstarling, use **Settings > Apps > Installed apps**.
+   it tells you if OpenRGB isn't running yet. To remove Glowstarling, use
+   **Settings > Apps > Installed apps**.
+
+   **Updates:** once a day Glowstarling asks GitHub whether a new version is out.
+   If one is, it tells you, and **Update to Glowstarling X** (the notification, or
+   the tray menu) downloads and installs it, then restarts. Your settings and
+   effects stay. Nothing is downloaded until you click. The download must be
+   exactly the file listed on this project's GitHub release (same name, size and
+   SHA-256 checksum) or it is refused. You can also run a newer setup yourself.
 
    For scripts: `Glowstarling-Setup.exe --quiet` installs without asking.
 

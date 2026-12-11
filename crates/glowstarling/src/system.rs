@@ -232,6 +232,11 @@ pub fn open_url(url: &str) {
 
 /// Opens a file or folder the way Explorer would.
 pub fn open(path: &Path) {
+    open_with(path, "");
+}
+
+/// Starts a program with arguments, the way Explorer would.
+pub fn open_with(path: &Path, args: &str) {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -240,11 +245,11 @@ pub fn open(path: &Path) {
             std::ptr::null_mut(),
             wide("open").as_ptr(),
             wide(&path.display().to_string()).as_ptr(),
-            std::ptr::null(),
+            if args.is_empty() { std::ptr::null() } else { wide(args).as_ptr() },
             std::ptr::null(),
             SW_SHOWNORMAL,
         );
     }
     #[cfg(not(windows))]
-    let _ = path;
+    let _ = (path, args);
 }

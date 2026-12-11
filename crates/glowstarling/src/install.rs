@@ -92,6 +92,11 @@ pub fn install_addon(wow_dir: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Whether the addon is in WoW Forever's AddOns folder.
+pub fn addon_installed(wow_dir: &Path) -> bool {
+    addons_dir(wow_dir).join("Glowstarling").is_dir()
+}
+
 /// Removes the addon; `false` if it wasn't there.
 pub fn remove_addon(wow_dir: &Path) -> Result<bool> {
     let target = addons_dir(wow_dir).join("Glowstarling");

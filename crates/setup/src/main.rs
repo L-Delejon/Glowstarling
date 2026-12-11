@@ -2,6 +2,9 @@
 //! for the current user (no administrator rights needed). Run it again to update.
 //!
 //! `--quiet`: install without asking; the WoW addon goes in if WoW Forever is found.
+//! `--update`: what the tray app runs to update itself: install without asking,
+//! update the WoW addon only where it is already, say so if it fails, and start
+//! the new tray app, which tells you it was updated.
 //!
 //! Build it with scripts/build-installer.ps1, which sets GLOWSTARLING_BIN_DIR to
 //! the folder with the release builds it holds.
@@ -38,7 +41,9 @@ mod setup {
 
     pub fn main() {
         system::make_dpi_aware();
-        let quiet = std::env::args().skip(1).any(|a| a == "--quiet" || a.eq_ignore_ascii_case("/S"));
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let update = args.iter().any(|a| a == "--update");
+        let quiet = update || args.iter().any(|a| a == "--quiet" || a.eq_ignore_ascii_case("/S"));
         let dir = install::install_dir();
         let updating = dir.join(install::TRAY_EXE).exists();
 
@@ -61,6 +66,9 @@ mod setup {
 
         // The WoW addon, if WoW Forever is installed.
         let wow_dir = install::find_wow_dir().filter(|w| {
+            if update {
+                return install::addon_installed(w);
+            }
             quiet
                 || ask(
                     &format!(
@@ -75,13 +83,22 @@ mod setup {
         let installed = match install::install(CLI, TRAY, wow_dir.as_deref()) {
             Ok(i) => i,
             Err(e) => {
-                if !quiet {
+                if update {
+                    ask(&format!("Glowstarling could not be updated:\n\n{e:#}"), MB_OK | MB_ICONERROR);
+                    // Whatever is installed, running again beats no lights at all.
+                    system::open(&dir.join(install::TRAY_EXE));
+                } else if !quiet {
                     ask(&format!("Glowstarling could not be installed:\n\n{e:#}"), MB_OK | MB_ICONERROR);
                 }
                 std::process::exit(1);
             }
         };
-        system::open(&installed.dir.join(install::TRAY_EXE));
+        let tray = installed.dir.join(install::TRAY_EXE);
+        if update {
+            system::open_with(&tray, "--updated");
+        } else {
+            system::open(&tray);
+        }
         if !quiet {
             finished(&installed);
         }

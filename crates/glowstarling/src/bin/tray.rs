@@ -90,6 +90,10 @@ mod tray {
         update: Arc<std::sync::Mutex<Option<glowstarling::update::Update>>>,
         /// The version the balloon was last shown for.
         update_shown: Option<String>,
+        /// An update is being downloaded or installed.
+        updating: Arc<std::sync::atomic::AtomicBool>,
+        /// A notification to show (title, text), from the updater.
+        update_note: Arc<std::sync::Mutex<Option<(String, String)>>>,
     }
 
     thread_local! {
@@ -120,6 +124,8 @@ mod tray {
             }
             return;
         };
+        // Started by the installer after updating itself.
+        let just_updated = args.iter().any(|a| a == "--updated");
         let moved = config::move_old_app_dir();
         let log_path = config::app_dir().join("glowstarling.log");
         let _ = log::to_file(&log_path);
@@ -195,6 +201,13 @@ mod tray {
                     waiting_for_openrgb: 0,
                     update: start_update_checks(config::default_config_path()),
                     update_shown: None,
+                    updating: Arc::default(),
+                    update_note: Arc::new(std::sync::Mutex::new(just_updated.then(|| {
+                        (
+                            format!("Glowstarling updated to {}", install::VERSION),
+                            "Your settings and effects are as you left them. Click to see what's new.".to_string(),
+                        )
+                    }))),
                 })
             });
             with_app(add_icon);
@@ -359,13 +372,29 @@ mod tray {
         found
     }
 
-    /// Shows a notification once per new version.
+    /// Shows the updater's notifications, and one per new version.
     fn announce_update(app: &mut App) {
+        if !app.icon_added {
+            return;
+        }
+        if let Some((title, text)) = app.update_note.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            balloon(app, &title, &text);
+            return;
+        }
         let Some(u) = app.update.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        if app.update_shown.as_deref() == Some(&u.version) || !app.icon_added {
+        if app.update_shown.as_deref() == Some(&u.version) {
             return;
         }
         app.update_shown = Some(u.version.clone());
+        let text = if can_update_itself(&u) {
+            "Click here to update now. Your settings and effects stay as they are."
+        } else {
+            "Click here to see what's new and download the setup."
+        };
+        balloon(app, &format!("Glowstarling {} is out", u.version), text);
+    }
+
+    fn balloon(app: &App, title: &str, text: &str) {
         let mut nid = icon_data(app);
         nid.uFlags = windows_sys::Win32::UI::Shell::NIF_INFO;
         nid.dwInfoFlags = windows_sys::Win32::UI::Shell::NIIF_INFO;
@@ -375,9 +404,51 @@ mod tray {
                 *d = c;
             }
         };
-        copy(&mut nid.szInfoTitle, &format!("Glowstarling {} is out", u.version));
-        copy(&mut nid.szInfo, "Click here to see what's new and download the setup.");
+        copy(&mut nid.szInfoTitle, title);
+        copy(&mut nid.szInfo, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    /// Whether this copy can update itself to `u`: the release has a checkable
+    /// installer, and this is the installed copy (not a build run from elsewhere).
+    fn can_update_itself(u: &glowstarling::update::Update) -> bool {
+        let installed = install::install_dir().join(install::TRAY_EXE);
+        let this = std::env::current_exe().ok();
+        u.installer.is_some()
+            && this.is_some_and(|t| t.to_string_lossy().eq_ignore_ascii_case(&installed.to_string_lossy()))
+    }
+
+    /// Downloads and checks the update on a thread of its own, then runs its
+    /// installer, which closes this app, installs and starts the new version.
+    fn start_update(app: &App, u: glowstarling::update::Update) {
+        use std::sync::atomic::Ordering;
+        let Some(installer) = u.installer.clone() else { return };
+        if app.updating.swap(true, Ordering::SeqCst) {
+            return; // already on it
+        }
+        let (updating, note, found) = (app.updating.clone(), app.update_note.clone(), app.update.clone());
+        *note.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((format!("Updating to Glowstarling {}", u.version), "Downloading the update...".to_string()));
+        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
+            log!("Updating to Glowstarling {}: downloading {}.", u.version, installer.url);
+            let dir = std::env::temp_dir().join("Glowstarling-update");
+            let run = glowstarling::update::download(&installer, &dir).and_then(|path| {
+                log!("Update downloaded and checked; installing.");
+                std::process::Command::new(&path).arg("--update").spawn().map_err(anyhow::Error::from)
+            });
+            if let Err(e) = run {
+                log!("Update failed: {e:#}");
+                // The next click opens the release page instead.
+                if let Some(f) = found.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    f.installer = None;
+                }
+                *note.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                    "Glowstarling couldn't update".to_string(),
+                    format!("{e:#}. Click to download it from the release page."),
+                ));
+                updating.store(false, Ordering::SeqCst);
+            }
+        });
     }
 
     /// Seconds without OpenRGB before starting it.
@@ -549,8 +620,19 @@ mod tray {
                 append(menu, MF_STRING, ID_LOG, "Open log");
                 append(menu, MF_SEPARATOR, 0, "");
 
-                if let Some(u) = with_app(|app| app.update.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten() {
-                    append(menu, MF_STRING, ID_UPDATE, &format!("Get Glowstarling {}...", u.version));
+                let update = with_app(|app| {
+                    let u = app.update.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    u.map(|u| (u, app.updating.load(std::sync::atomic::Ordering::SeqCst)))
+                })
+                .flatten();
+                if let Some((u, updating)) = update {
+                    if updating {
+                        append(menu, MF_STRING | MF_GRAYED, ID_UPDATE, &format!("Updating to Glowstarling {}...", u.version));
+                    } else if can_update_itself(&u) {
+                        append(menu, MF_STRING, ID_UPDATE, &format!("Update to Glowstarling {}", u.version));
+                    } else {
+                        append(menu, MF_STRING, ID_UPDATE, &format!("Get Glowstarling {}...", u.version));
+                    }
                     append(menu, MF_SEPARATOR, 0, "");
                 }
                 append(menu, MF_STRING | checked(cfg.check_for_updates), ID_CHECK_UPDATES, "Check for updates");
@@ -620,10 +702,24 @@ mod tray {
             }
             ID_SETTINGS => open_settings(),
             ID_UPDATE => {
-                let page = with_app(|app| app.update.lock().unwrap_or_else(|e| e.into_inner()).clone())
-                    .flatten()
-                    .map_or(glowstarling::update::RELEASES_PAGE.to_string(), |u| u.page);
-                system::open_url(&page);
+                let page = with_app(|app| {
+                    let u = app.update.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    match u {
+                        Some(u) if can_update_itself(&u) => {
+                            start_update(app, u);
+                            None
+                        }
+                        // Busy updating: nothing more to do.
+                        Some(_) if app.updating.load(std::sync::atomic::Ordering::SeqCst) => None,
+                        Some(u) => Some(u.page),
+                        // Clicked "updated": what's new in this version.
+                        None => Some(format!("{}/tag/v{}", glowstarling::update::RELEASES_PAGE, install::VERSION)),
+                    }
+                })
+                .flatten();
+                if let Some(page) = page {
+                    system::open_url(&page);
+                }
                 Ok(())
             }
             ID_CHECK_UPDATES => {
