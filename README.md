@@ -3,7 +3,7 @@
 ![Glowstarling: effects on a real setup, the live preview, the effect generator and World of Warcraft spells lighting up the PC](docs/showcase.gif)
 
 A lightweight, open-source RGB lighting engine for Windows. No ads, no account,
-no browser engine running in the background.
+nothing running in the background but the lighting itself.
 
 Glowstarling draws effects across all your devices at once and sends the colors to
 [OpenRGB](https://openrgb.org), which talks to the hardware. That means Glowstarling
@@ -15,7 +15,8 @@ works with every device OpenRGB supports.
 |---|---|---|
 | Rainbow wave, 30 fps | under 1% of one CPU core | 12 MB |
 
-The tray app is a 1.3 MB executable. The settings page runs in your browser only while you have it open.
+The tray app is a 1.9 MB executable. The settings window is shown by WebView2, which comes with
+Windows 11, and only runs while the window is open: close it and it's gone.
 
 ## Getting started
 
@@ -37,14 +38,16 @@ The tray app is a 1.3 MB executable. The settings page runs in your browser only
 Windows may warn that the setup is from an unknown publisher, as it isn't
 code-signed: choose **More info > Run anyway**.
 
-Click the tray icon to open the **settings page**: drag your devices into place on
-the layout canvas (with a live preview of every LED), pick the effect and its
-settings, set the brightness, and turn devices or World of Warcraft lighting on
-and off. Right-click the icon for a quick menu: effect, brightness, lights off,
+Click the tray icon to open the **settings window**. **Home** shows a live preview
+of every LED with the effect, brightness and profile; **Effects** shows every effect
+as a cover to pick from, with its settings; **Layout** is where you drag your devices
+into place; and there are pages for creating effects, devices and World of Warcraft.
+Press **Ctrl+K** anywhere to jump to an effect, profile or page. Right-click the icon for a quick menu: effect, brightness, lights off,
 start with Windows, the settings file and the log (`%APPDATA%\Glowstarling\glowstarling.log`).
 
-The settings page is served on 127.0.0.1 only and needs a random key that the
-tray app puts in the link it opens, so other web pages can't change your settings.
+The settings window talks to the tray app over 127.0.0.1 only, with a random key, so
+web pages can't change your settings. Without WebView2, the settings open in your
+browser instead.
 
 Command line (in the install folder):
 
@@ -201,7 +204,7 @@ Glowstarling is made for WoW Forever.
    `wow-addon/Glowstarling` into `World of Warcraft\_forever_\Interface\AddOns`).
 2. That's it: while WoW is in front, every device switches to the WoW effect, and
    your normal effect comes back when you leave the game. Set `takeover = false`
-   under `[wow]` to turn that off, and use the `wow` effect only where you choose.
+   under `[games.wow]` to turn that off, and use the `wow` effect only where you choose.
 
 Keyboards show health and power as bars (health on the top rows of keys, power
 on the bottom rows); other devices glow in your class color. Combat tints
@@ -212,7 +215,7 @@ running out pulses blue, and a ready check blinks yellow.
 
 Each class can have its own look: in the settings page, pick the class under
 **Settings for** and change what you like; it applies to every character of that
-class (in the config: `[wow.class.warlock]`).
+class (in the config: `[games.wow.class.warlock]`).
 
 Spells get a look by kind, for all nine of WoW Forever's classes. The addon's
 `Spells.lua` lists each class's spells by kind, with Classic's spell names plus
@@ -251,6 +254,21 @@ the window in front. It never reads or changes the game's memory. In game,
 `/glowstarling hide` pauses it, `/glowstarling bright` makes the strip white if your
 brightness settings keep Glowstarling from reading it (`/glowstarling dim` goes back),
 and `/glowstarling test` plays the level-up effect.
+
+### Adding another game
+
+Games plug in the same way WoW does (see `crates/glowstarling/src/games/mod.rs`):
+
+1. Add a module under `src/games/` with a `GameInfo` (id, name, the Lua table
+   effects read it from, its effect, and what its look can be set per, if
+   anything) and a type implementing `Game`: read the game, say whether it is
+   active, and put its state into its Lua table.
+2. Add its effect in `effects/` and list it in `effects::BUILTIN`.
+3. Register it in `games::ALL` and `Games::all`.
+
+The config (`[games.<id>]`), the settings page's **Games** section, taking over
+the lights while you play, per-variant settings and the tray tooltip then work
+for it with no further changes. Configs that still say `[wow]` keep working.
 
 ## Building
 

@@ -122,45 +122,74 @@ pub fn delete_profile(path: &Path, name: &str) -> Result<()> {
     })
 }
 
-/// Settings for World of Warcraft; `None` leaves a setting as it is.
-pub fn set_wow(path: &Path, enabled: Option<bool>, takeover: Option<bool>) -> Result<()> {
+/// The `[games.<id>]` table, made if missing. An old top-level `[wow]` table
+/// moves there first, comments and all.
+fn game_table<'a>(doc: &'a mut DocumentMut, id: &str) -> &'a mut Table {
+    if !doc.get("games").is_some_and(Item::is_table) {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        doc["games"] = Item::Table(t);
+    }
+    let legacy = (id == "wow").then(|| doc.remove("wow")).flatten();
+    let games = doc["games"].as_table_mut().expect("made above");
+    if let Some(Item::Table(old)) = legacy
+        && !games.contains_key(id)
+    {
+        games.insert(id, Item::Table(old));
+    }
+    if !games.get(id).is_some_and(Item::is_table) {
+        games[id] = Item::Table(Table::new());
+    }
+    games[id].as_table_mut().expect("made above")
+}
+
+fn known_game(id: &str) -> Result<&'static crate::games::GameInfo> {
+    crate::games::info(id).with_context(|| format!("unknown game {id:?}"))
+}
+
+/// Turns reading game `id`, or its taking over the lights, on or off; `None`
+/// leaves a setting as it is.
+pub fn set_game(path: &Path, id: &str, enabled: Option<bool>, takeover: Option<bool>) -> Result<()> {
+    known_game(id)?;
     edit(path, |doc| {
-        if !doc.get("wow").is_some_and(Item::is_table) {
-            doc["wow"] = Item::Table(Table::new());
-        }
+        let game = game_table(doc, id);
         if let Some(e) = enabled {
-            doc["wow"]["enabled"] = value(e);
+            game["enabled"] = value(e);
         }
         if let Some(t) = takeover {
-            doc["wow"]["takeover"] = value(t);
+            game["takeover"] = value(t);
         }
     })
 }
 
-/// Replaces the WoW effect's settings for every class (`class` `None`), or the
-/// ones a class has of its own; empty settings remove a class's own.
-pub fn set_wow_params(path: &Path, class: Option<&str>, params: &toml::Table) -> Result<()> {
-    if let Some(c) = class {
-        anyhow::ensure!(!c.is_empty() && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'), "unknown class {c:?}");
-    }
-    edit(path, |doc| {
-        if !doc.get("wow").is_some_and(Item::is_table) {
-            doc["wow"] = Item::Table(Table::new());
+/// Replaces the settings of game `id`'s effect for every variant (`variant`
+/// `None`), or the ones a variant (a WoW class) has of its own; empty settings
+/// remove a variant's own.
+pub fn set_game_params(path: &Path, id: &str, variant: Option<&str>, params: &toml::Table) -> Result<()> {
+    let info = known_game(id)?;
+    let key = match variant {
+        None => None,
+        Some(v) => {
+            let variants = info.variants.as_ref().with_context(|| format!("{} has no {v:?}", info.name))?;
+            anyhow::ensure!(variants.list.contains(&v), "unknown {} {v:?}", variants.label.to_lowercase());
+            Some((variants.key, v))
         }
-        let Some(wow) = doc["wow"].as_table_mut() else { return };
-        match class {
-            None => wow["params"] = Item::Table(to_table(params)),
-            Some(c) => {
-                if !wow.get("class").is_some_and(Item::is_table) {
+    };
+    edit(path, |doc| {
+        let game = game_table(doc, id);
+        match key {
+            None => game["params"] = Item::Table(to_table(params)),
+            Some((key, v)) => {
+                if !game.get(key).is_some_and(Item::is_table) {
                     let mut t = Table::new();
                     t.set_implicit(true);
-                    wow["class"] = Item::Table(t);
+                    game[key] = Item::Table(t);
                 }
-                let Some(classes) = wow["class"].as_table_mut() else { return };
+                let Some(own) = game[key].as_table_mut() else { return };
                 if params.is_empty() {
-                    classes.remove(c);
+                    own.remove(v);
                 } else {
-                    classes[c] = Item::Table(to_table(params));
+                    own[v] = Item::Table(to_table(params));
                 }
             }
         }
@@ -337,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_params_and_wow_edits() {
+    fn devices_params_and_game_edits() {
         let dir = std::env::temp_dir().join(format!("glowstarling-edit2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -350,14 +379,21 @@ mod tests {
         let mut params = toml::Table::new();
         params.insert("color".into(), toml::Value::String("#00ff00".into()));
         set_effect_params(&path, &params).unwrap();
-        set_wow(&path, None, Some(false)).unwrap();
+        // An old [wow] section moves to [games.wow] with its settings.
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "
+# my wow
+[wow]
+enabled = true
+").unwrap();
+        set_game(&path, "wow", None, Some(false)).unwrap();
         let mut dim = toml::Table::new();
         dim.insert("ambient".into(), toml::Value::Float(0.3));
-        set_wow_params(&path, Some("warlock"), &dim).unwrap();
-        set_wow_params(&path, Some("mage"), &dim).unwrap();
-        set_wow_params(&path, Some("mage"), &toml::Table::new()).unwrap();
-        assert!(set_wow_params(&path, Some("x]
+        set_game_params(&path, "wow", Some("warlock"), &dim).unwrap();
+        set_game_params(&path, "wow", Some("mage"), &dim).unwrap();
+        set_game_params(&path, "wow", Some("mage"), &toml::Table::new()).unwrap();
+        assert!(set_game_params(&path, "wow", Some("x]
 [evil"), &dim).is_err());
+        assert!(set_game(&path, "nope", Some(true), None).is_err());
 
         // The fan entry keeps its zones when moved.
         let rect = Rect { x: 0.25, y: 0.5, w: 0.2, h: 0.3 };
@@ -401,9 +437,14 @@ mod tests {
         assert!(text.contains("# fans"), "comments survive:\n{text}");
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.effect.params["color"].as_str(), Some("#00ff00"));
-        assert!(!cfg.wow.takeover);
-        assert_eq!(cfg.wow.params_for("warlock")["ambient"].as_float(), Some(0.3));
-        assert!(!cfg.wow.classes.contains_key("mage"), "emptied class removed");
+        let wow = cfg.game("wow");
+        let info = &crate::wow::INFO;
+        assert!(!wow.takeover && wow.enabled);
+        assert!(!text.contains("
+[wow]") && text.contains("[games.wow]"), "moved:
+{text}");
+        assert_eq!(wow.params_for(info, "warlock")["ambient"].as_float(), Some(0.3));
+        assert!(!wow.has_own(info, "mage"), "emptied class removed");
         let fan = cfg.device_for("Corsair Commander Core", "").unwrap();
         assert_eq!((fan.x, fan.width), (Some(0.25), Some(0.2)));
         assert_eq!(fan.zones["Fan 1"], 8);

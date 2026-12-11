@@ -32,6 +32,7 @@
 //! on it: the sync byte starts with one light bit then a dark bit, so the width of
 //! the first light run gives the actual scale (up to `MAX_SCALE`).
 
+use super::{Game, GameInfo, Variants};
 use std::time::{Duration, Instant};
 
 pub const STRIP_W: usize = 100;
@@ -132,22 +133,28 @@ pub struct WowState {
     pub cast_flash: Option<f32>,
 }
 
-/// Class colors for lights: WoW's own class colors, made vivid enough for LEDs
-/// (the game's warlock lavender, for one, looks washed out on a fan).
-const CLASSES: [(&str, [f32; 3]); 13] = [
-    ("warrior", [1.00, 0.45, 0.10]),
-    ("paladin", [1.00, 0.25, 0.60]),
-    ("hunter", [0.40, 1.00, 0.10]),
-    ("rogue", [1.00, 0.90, 0.00]),
-    ("priest", [0.85, 0.90, 1.00]),
-    ("death_knight", [1.00, 0.00, 0.10]),
-    ("shaman", [0.00, 0.35, 1.00]),
-    ("mage", [0.10, 0.70, 1.00]),
-    ("warlock", [0.50, 0.00, 1.00]),
-    ("monk", [0.00, 1.00, 0.45]),
-    ("druid", [1.00, 0.35, 0.00]),
-    ("demon_hunter", [0.60, 0.00, 1.00]),
-    ("evoker", [0.10, 0.80, 0.55]),
+/// Classes by class id (1 is warrior), as effects and the config name them.
+pub const CLASS_NAMES: [&str; 13] = [
+    "warrior", "paladin", "hunter", "rogue", "priest", "death_knight", "shaman", "mage", "warlock", "monk", "druid",
+    "demon_hunter", "evoker",
+];
+
+/// Class colors for lights, by class id: WoW's own class colors, made vivid enough
+/// for LEDs (the game's warlock lavender, for one, looks washed out on a fan).
+const CLASS_COLORS: [[f32; 3]; 13] = [
+    [1.00, 0.45, 0.10],
+    [1.00, 0.25, 0.60],
+    [0.40, 1.00, 0.10],
+    [1.00, 0.90, 0.00],
+    [0.85, 0.90, 1.00],
+    [1.00, 0.00, 0.10],
+    [0.00, 0.35, 1.00],
+    [0.10, 0.70, 1.00],
+    [0.50, 0.00, 1.00],
+    [0.00, 1.00, 0.45],
+    [1.00, 0.35, 0.00],
+    [0.60, 0.00, 1.00],
+    [0.10, 0.80, 0.55],
 ];
 
 /// Kinds of spells, sorted by the addon from spell names, so effects can give
@@ -180,11 +187,11 @@ impl WowState {
     }
 
     pub fn class_name(&self) -> &'static str {
-        CLASSES.get((self.class_id as usize).wrapping_sub(1)).map_or("unknown", |c| c.0)
+        CLASS_NAMES.get((self.class_id as usize).wrapping_sub(1)).copied().unwrap_or("unknown")
     }
 
     pub fn class_color(&self) -> [f32; 3] {
-        CLASSES.get((self.class_id as usize).wrapping_sub(1)).map_or([0.2, 0.4, 1.0], |c| c.1)
+        CLASS_COLORS.get((self.class_id as usize).wrapping_sub(1)).copied().unwrap_or([0.2, 0.4, 1.0])
     }
 
     pub fn power_color(&self) -> [f32; 3] {
@@ -489,6 +496,153 @@ impl Bridge {
     #[cfg(not(windows))]
     fn read(&mut self) -> Option<Raw> {
         None
+    }
+}
+
+/// World of Warcraft as a game integration.
+pub static INFO: GameInfo = GameInfo {
+    id: "wow",
+    name: "World of Warcraft",
+    short_name: "WoW",
+    lua_name: "wow",
+    effect: "wow",
+    variants: Some(Variants { key: "class", label: "Class", plural: "classes", list: &CLASS_NAMES }),
+    needs: "Needs the Glowstarling addon in WoW",
+};
+
+/// Reads WoW through its addon's strip, and tells effects what it sees.
+pub struct WowGame {
+    /// `None` in tests: the state is set by hand.
+    bridge: Option<Bridge>,
+    state: WowState,
+    /// What was last logged: (in combat, dead), and the kind of spell being cast.
+    logged_flags: Option<(bool, bool)>,
+    logged_cast: Option<u8>,
+}
+
+impl WowGame {
+    pub fn new() -> WowGame {
+        WowGame { bridge: Some(Bridge::new()), state: WowState::default(), logged_flags: None, logged_cast: None }
+    }
+
+    /// A game that always shows `state`, for tests.
+    pub fn showing(state: WowState) -> WowGame {
+        WowGame { bridge: None, state, logged_flags: None, logged_cast: None }
+    }
+}
+
+impl Default for WowGame {
+    fn default() -> Self {
+        WowGame::new()
+    }
+}
+
+impl Game for WowGame {
+    fn info(&self) -> &'static GameInfo {
+        &INFO
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(bridge) = &mut self.bridge else { return false };
+        let next = bridge.poll();
+        if *next == self.state {
+            return false;
+        }
+        self.state = next.clone();
+        true
+    }
+
+    fn active(&self) -> bool {
+        self.state.active
+    }
+
+    fn summary(&self) -> String {
+        self.state.summary()
+    }
+
+    fn variant(&self) -> Option<&'static str> {
+        self.state.active.then(|| self.state.class_name())
+    }
+
+    fn why_inactive(&mut self) -> String {
+        match self.bridge.as_mut().map(Bridge::diagnose) {
+            Some("reading the addon") => "the addon's strip stopped changing".into(),
+            Some(why) => why.into(),
+            None => "not reading the game".into(),
+        }
+    }
+
+    fn write_lua(&self, w: &mlua::Table) -> mlua::Result<()> {
+        let s = &self.state;
+        w.set("active", s.active)?;
+        w.set("health", s.health)?;
+        w.set("power", s.power)?;
+        w.set("target_health", s.target_health)?;
+        w.set("in_combat", s.in_combat)?;
+        w.set("dead", s.dead)?;
+        w.set("casting", s.casting)?;
+        w.set("channeling", s.channeling)?;
+        w.set("has_target", s.has_target)?;
+        w.set("target_hostile", s.target_hostile)?;
+        w.set("resting", s.resting)?;
+        w.set("mounted", s.mounted)?;
+        w.set("class", s.class_name())?;
+        let [r, g, b] = s.class_color();
+        w.set("class_r", r)?;
+        w.set("class_g", g)?;
+        w.set("class_b", b)?;
+        w.set("cast", s.cast)?;
+        // Cast color: the class color; `spell` below tells the kind of spell.
+        w.set("cast_r", r)?;
+        w.set("cast_g", g)?;
+        w.set("cast_b", b)?;
+        w.set("cast_age", s.cast_flash)?;
+        w.set("spell", spell_style_name(s.spell))?;
+        w.set("landed", spell_style_name(s.landed))?;
+        let [r, g, b] = s.power_color();
+        w.set("power_r", r)?;
+        w.set("power_g", g)?;
+        w.set("power_b", b)?;
+        match s.event {
+            Some((ev, age)) => {
+                w.set("event", ev.name())?;
+                w.set("event_age", age)?;
+            }
+            None => {
+                w.set("event", mlua::Value::Nil)?;
+                w.set("event_age", mlua::Value::Nil)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn log_changes(&mut self) {
+        let s = &self.state;
+        // State changes, so the log shows what the game reports.
+        let now = s.active.then_some((s.in_combat, s.dead));
+        if now != self.logged_flags {
+            if let Some((combat, dead)) = now {
+                let was = self.logged_flags.unwrap_or((false, false));
+                if combat != was.0 {
+                    log!("WoW: {}", if combat { "in combat." } else { "out of combat." });
+                }
+                if dead != was.1 {
+                    log!("WoW: {}", if dead { "dead." } else { "alive." });
+                }
+            }
+            self.logged_flags = now;
+        }
+        // Each new cast, with the kind of spell the addon told.
+        let casting = (s.active && (s.casting || s.channeling)).then_some(s.spell);
+        if casting != self.logged_cast {
+            if let Some(style) = casting {
+                match spell_style_name(style) {
+                    Some(name) => log!("WoW: casting a {name} spell."),
+                    None => log!("WoW: casting a spell without its own look (class color)."),
+                }
+            }
+            self.logged_cast = casting;
+        }
     }
 }
 

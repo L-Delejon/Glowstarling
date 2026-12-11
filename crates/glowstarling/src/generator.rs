@@ -293,7 +293,7 @@ mod tests {
     use super::*;
     use crate::effects::{Effect, EffectSource};
     use crate::layout::LedPos;
-    use crate::wow::WowState;
+    use crate::games::Games;
 
     #[test]
     fn every_pattern_makes_a_working_effect() {
@@ -307,7 +307,7 @@ mod tests {
                     let fx = Effect::load(&src, &toml::Table::new()).unwrap_or_else(|e| panic!("{pattern} {seed}: {e:#}\n{code}"));
                     let mut lit = 0.0f32;
                     for t in [0.3, 1.7, 3.2] {
-                        fx.begin_frame(t, 0.033, &WowState::default(), &Default::default()).unwrap();
+                        fx.begin_frame(t, 0.033, &Games::none(), &Default::default()).unwrap();
                         for i in 0..40 {
                             let (x, y) = ((i % 8) as f32 / 7.0, (i / 8) as f32 / 4.0);
                             let c = fx.pixel(LedPos { x, y, lx: x, ly: y, zx: x, zy: y }).unwrap();

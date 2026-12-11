@@ -24,8 +24,10 @@ toml = "1.2.3"
 toml_edit = "0.25.21"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
@@ -42,3 +44,4 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+wry = { version = "0.58.2", default-features = false }

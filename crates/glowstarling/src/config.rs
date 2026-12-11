@@ -2,6 +2,8 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use crate::games::GameConfig;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -26,7 +28,11 @@ pub struct Config {
     /// Per-device placement on the canvas and effect overrides.
     #[serde(rename = "device")]
     pub devices: Vec<DeviceConfig>,
-    pub wow: WowConfig,
+    /// Game integrations by id: `[games.wow]`. See `crate::games`.
+    pub games: BTreeMap<String, GameConfig>,
+    /// `[wow]`, as configs before game integrations had it; read into `games`.
+    #[serde(rename = "wow", skip_serializing)]
+    pub legacy_wow: Option<GameConfig>,
     /// Name of the profile in use; empty for the settings above.
     pub active_profile: String,
     /// Named sets of effect and brightness to switch between.
@@ -55,7 +61,8 @@ impl Default for Config {
             check_for_updates: true,
             effect: EffectRef { name: "rainbow_wave".into(), params: toml::Table::new() },
             devices: Vec::new(),
-            wow: WowConfig::default(),
+            games: BTreeMap::new(),
+            legacy_wow: None,
             active_profile: String::new(),
             profiles: Vec::new(),
         }
@@ -117,39 +124,13 @@ impl DeviceConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct WowConfig {
-    /// Read game state from the Glowstarling WoW addon while the game is in front.
-    pub enabled: bool,
-    /// Switch every device to the WoW effect while you play, whatever effect is
-    /// picked for the rest of the time.
-    pub takeover: bool,
-    /// Settings for the WoW effect used while playing (see wow.lua).
-    pub params: toml::Table,
-    /// Settings for one class only, on top of `params`: `[wow.class.warlock]`.
-    #[serde(rename = "class")]
-    pub classes: std::collections::BTreeMap<String, toml::Table>,
-}
-
-impl WowConfig {
-    /// The WoW effect's settings for `class` (as `WowState::class_name` gives it).
-    pub fn params_for(&self, class: &str) -> toml::Table {
-        let mut p = self.params.clone();
-        if let Some(own) = self.classes.get(class) {
-            p.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
-        p
-    }
-}
-
-impl Default for WowConfig {
-    fn default() -> Self {
-        WowConfig { enabled: true, takeover: true, params: toml::Table::new(), classes: Default::default() }
-    }
-}
-
 impl Config {
+    /// The settings of game `id`, or its defaults.
+    pub fn game(&self, id: &str) -> GameConfig {
+        let legacy = if id == "wow" { self.legacy_wow.as_ref() } else { None };
+        self.games.get(id).or(legacy).cloned().unwrap_or_default()
+    }
+
     /// The first `[[device]]` entry whose `match` is part of `name` (all of it,
     /// with `exact = true`), and whose `location`, if set, is part of `location`;
     /// case ignored.
@@ -185,6 +166,14 @@ impl Config {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Config = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
         cfg.apply_profile();
+        if let Some(wow) = cfg.legacy_wow.take() {
+            cfg.games.entry("wow".into()).or_insert(wow);
+        }
+        for id in cfg.games.keys() {
+            if crate::games::info(id).is_none() {
+                log!("Warning: the config has settings for an unknown game {id:?}; they are ignored.");
+            }
+        }
         cfg.fps = cfg.fps.clamp(1, 144);
         cfg.brightness = cfg.brightness.clamp(0.0, 1.0);
         Ok(cfg)
@@ -280,17 +269,19 @@ name = "rainbow_wave"
 [effect.params]
 speed = 1.0
 
-# World of Warcraft integration (needs the Glowstarling addon: `glowstarling install-addon`).
-# While WoW is in front, every device switches to the WoW effect; when you leave
-# the game, the effect above comes back. Set takeover = false to turn that off.
-[wow]
+# Game integrations. While a game is in front, every device switches to the
+# game's effect; when you leave the game, the effect above comes back. Set
+# takeover = false to turn that off, or enabled = false to not read the game.
+#
+# World of Warcraft (needs the Glowstarling addon: `glowstarling install-addon`).
+[games.wow]
 enabled = true
 takeover = true
 #
 # Settings for the WoW look (see the settings page), for every class or one:
-# [wow.params]
+# [games.wow.params]
 # ambient = 0.8
-# [wow.class.warlock]
+# [games.wow.class.warlock]
 # ambient = 0.5
 
 # Place devices on the canvas and pick per-device effects. Names come from
@@ -334,6 +325,10 @@ mod tests {
         let parsed: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         let mut expected = Config::default();
         expected.effect.params.insert("speed".into(), toml::Value::Float(1.0));
+        // The default config lists every game, with its default settings.
+        for g in crate::games::ALL {
+            expected.games.insert(g.id.into(), GameConfig::default());
+        }
         assert_eq!(parsed, expected);
     }
 

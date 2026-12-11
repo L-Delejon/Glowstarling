@@ -3,150 +3,332 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Glowstarling settings</title>
+<title>Glowstarling</title>
 <style>
   :root {
-    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --dim: #8a91a3;
-    --accent: #5b8cff; --good: #3ecf8e; --bad: #ff6b6b;
+    --mica: #1f1f1f; --layer: #272727; --card: #2d2d2d; --card-hover: #333333; --stroke: #1b1b1b;
+    --ctl: #383838; --ctl-hover: #3e3e3e; --ctl-line: #454545;
+    --text: #ffffff; --text2: #c8c8c8; --text3: #9e9e9e;
+    --accent: #60cdff; --on-accent: #00293d; --good: #6ccb5f; --bad: #ff99a4; --warn: #fce100;
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  .pill { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--line); color: var(--dim); }
-  .pill.ok { background: #183a2c; color: var(--good); }
-  .pill.bad { background: #3d1c1f; color: var(--bad); }
-  header .spacer { flex: 1; }
-  main { display: grid; grid-template-columns: 1fr 340px; gap: 20px; padding: 20px; align-items: start; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
-  .hint { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
-  #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #0a0c10; border-radius: 8px;
-           border: 1px solid var(--line); overflow: hidden; user-select: none; touch-action: none;
-           background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
-           background-size: 10% 10%; background-position: -1px -1px; }
-  #leds { position: absolute; inset: 0; width: 100%; height: 100%; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.43 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--mica); color: var(--text); }
+  button, select, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+  /* ---------- shell ---------- */
+  .app { display: flex; min-height: 100vh; }
+  nav.side { flex: 0 0 280px; display: flex; flex-direction: column; gap: 2px; padding: 10px 6px 10px 6px; position: sticky; top: 0; height: 100vh; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 8px 14px 14px; font-size: 12px; }
+  .now { display: flex; align-items: center; gap: 12px; margin: 0 4px 12px; padding: 10px 12px; border-radius: 8px; border: 0;
+         background: var(--card); text-align: left; cursor: pointer; }
+  .now:hover { background: var(--card-hover); }
+  .now .cover { width: 42px; height: 42px; border-radius: 99px; flex: none; }
+  .now b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .now span { color: var(--text2); font-size: 12px; }
+  .navitem { position: relative; display: flex; align-items: center; gap: 14px; height: 38px; padding: 0 14px; margin: 0 4px;
+             border: 0; border-radius: 5px; background: none; text-align: left; cursor: pointer; }
+  .navitem:hover { background: rgba(255,255,255,.06); }
+  .navitem.on { background: rgba(255,255,255,.08); }
+  .navitem.on::before { content: ""; position: absolute; left: 0; top: 11px; bottom: 11px; width: 3px; border-radius: 3px; background: var(--accent); }
+  .navitem svg, .row svg.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .navitem .key { margin-left: auto; color: var(--text3); font-size: 12px; }
+  .grow { flex: 1; }
+  main { flex: 1; min-width: 0; background: var(--layer); border-radius: 8px 0 0 0; border: 1px solid var(--stroke); border-width: 1px 0 0 1px; }
+  .page { max-width: 1000px; padding: 28px 40px 48px; margin: 0 auto; }
+  .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { margin: 0; font: 600 28px/36px "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  h2 { margin: 26px 0 8px; font-size: 14px; font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--ctl); color: var(--text2); }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 99px; background: currentColor; }
+  .pill.ok { background: #1e3a24; color: var(--good); }
+  .pill.bad { background: #44272a; color: var(--bad); }
+  .hint { color: var(--text2); font-size: 12px; margin: 8px 2px 0; }
+  #error { display: none; background: #44272a; color: var(--bad); padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
+
+  /* ---------- cards and rows ---------- */
+  .card { background: var(--card); border: 1px solid var(--stroke); border-radius: 8px; padding: 16px; }
+  .rows { display: flex; flex-direction: column; gap: 4px; }
+  .row { display: flex; align-items: center; gap: 16px; min-height: 66px; padding: 12px 18px; border-radius: 6px;
+         background: var(--card); border: 1px solid var(--stroke); }
+  .row .label { flex: 1; min-width: 0; }
+  .row .label small { display: block; color: var(--text2); font-size: 12px; }
+  .row .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .group { background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; padding: 4px 18px; }
+  .group label.row { min-height: 48px; padding: 8px 0; background: none; border: 0; border-radius: 0; border-top: 1px solid #383838; }
+  .group label.row:first-child { border-top: 0; }
+  .group label.row > span { flex: 1; }
+
+  /* ---------- controls ---------- */
+  button { background: var(--ctl); border: 1px solid var(--ctl-line); border-bottom-color: #3a3a3a; border-radius: 5px;
+           padding: 5px 12px; min-height: 32px; cursor: pointer; }
+  button:hover { background: var(--ctl-hover); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { background: #75d4ff; }
+  button.small { min-height: 28px; padding: 3px 10px; font-size: 13px; }
+  button.subtle { background: none; border-color: transparent; }
+  button.subtle:hover { background: rgba(255,255,255,.06); }
+  select { appearance: none; min-width: 200px; height: 32px; padding: 0 32px 0 11px; border-radius: 5px; border: 1px solid var(--ctl-line);
+           background: var(--ctl) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%23c8c8c8' stroke-width='1.3'/%3E%3C/svg%3E") no-repeat right 10px center; cursor: pointer; }
+  select:hover { background-color: var(--ctl-hover); }
+  select option { background: #2b2b2b; }
+  input[type=number], input[type=text] { height: 32px; background: #1e1e1e; border: 1px solid var(--ctl-line); border-bottom: 1px solid #8a8a8a;
+           border-radius: 5px; padding: 0 10px; width: 110px; }
+  input[type=number]:focus, input[type=text]:focus { outline: none; border-bottom: 2px solid var(--accent); }
+  input.bad { border-color: var(--bad) !important; }
+  input[type=range] { width: 200px; accent-color: var(--accent); }
+  input[type=color] { width: 40px; height: 32px; border: 1px solid var(--ctl-line); border-radius: 5px; background: var(--ctl); padding: 3px; cursor: pointer; }
+  .color { display: inline-flex; gap: 6px; align-items: center; }
+  input[type=text].hex { width: 86px; font-family: Consolas, monospace; text-transform: lowercase; }
+  input[type=checkbox] { appearance: none; width: 40px; height: 20px; margin: 0; flex: none; border-radius: 10px; border: 1px solid #9e9e9e;
+           background: rgba(0,0,0,.1); position: relative; cursor: pointer; transition: background .15s; }
+  input[type=checkbox]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 99px;
+           background: #cfcfcf; transition: left .15s, background .15s; }
+  input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+  input[type=checkbox]:checked::before { left: 23px; background: var(--on-accent); }
+  input[type=checkbox]:disabled { opacity: .4; cursor: default; }
+  .bright { display: flex; align-items: center; gap: 10px; }
+  .bright output { width: 40px; text-align: right; color: var(--text2); }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  kbd { font: 12px Consolas, monospace; padding: 1px 6px; border: 1px solid var(--ctl-line); border-radius: 4px; color: var(--text2); }
+
+  /* ---------- the LED stage (Home preview and Layout editor share it) ---------- */
+  .stagewrap { position: relative; }
+  #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #0c0c0e; border-radius: 6px; overflow: hidden;
+           user-select: none; touch-action: none; }
+  #stage.edit { background-image: linear-gradient(#24262b 1px, transparent 1px), linear-gradient(90deg, #24262b 1px, transparent 1px);
+                background-size: 10% 10%; background-position: -1px -1px; border: 1px solid #333; }
+  #leds, #glow { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #glow { filter: blur(26px) saturate(1.3); opacity: .7; }
+  #stage:not(.edit) .dev { display: none; }
+  #stage.edit #glow { display: none; }
   .dev { position: absolute; border: 1px solid rgba(255,255,255,.28); border-radius: 4px; cursor: move; }
-  .dev:hover, .dev.active { border-color: var(--accent); background: rgba(91,140,255,.08); }
+  .dev:hover, .dev.active { border-color: var(--accent); background: rgba(96,205,255,.08); }
   .dev .label { position: absolute; left: 4px; top: 2px; font-size: 11px; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000;
                 white-space: nowrap; overflow: hidden; max-width: calc(100% - 8px); pointer-events: none; }
   .dev .grip { position: absolute; right: -5px; bottom: -5px; width: 12px; height: 12px; border-radius: 3px;
                background: var(--accent); cursor: nwse-resize; opacity: 0; }
   .dev:hover .grip, .dev.active .grip { opacity: 1; }
-  label.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; }
-  label.row span { color: var(--text); }
-  select, input[type=number], input[type=text] { background: #0f1218; color: var(--text); border: 1px solid var(--line);
-           border-radius: 6px; padding: 6px 8px; font: inherit; }
-  select { width: 100%; }
-  input[type=number], input[type=text] { width: 110px; }
-  input[type=range] { width: 100%; accent-color: var(--accent); }
-  input[type=color] { width: 44px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px; }
-  .color { display: inline-flex; gap: 6px; align-items: center; }
-  input[type=text].hex { width: 82px; font-family: Consolas, monospace; text-transform: lowercase; }
-  input.bad { border-color: var(--bad); }
-  input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
-  button { background: var(--line); color: var(--text); border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
-  button:hover { background: #313849; }
-  button.primary { background: var(--accent); color: #fff; }
-  .devices .item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
-  .devices .item:first-child { border-top: 0; }
-  .devices .name { flex: 1; min-width: 0; }
-  .devices .name div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .devices .meta { color: var(--dim); font-size: 12px; }
-  .devices .tune { display: none; padding: 4px 0 10px 26px; }
-  .devices .tune.open { display: block; }
-  .devices .tune label { display: grid; grid-template-columns: 74px 1fr 40px; align-items: center; gap: 8px; margin: 2px 0; font-size: 12px; }
-  .devices .tune output { color: var(--dim); text-align: right; }
-  button.small { padding: 3px 8px; font-size: 12px; }
-  .links { display: flex; gap: 8px; flex-wrap: wrap; }
-  #error { display: none; background: #3d1c1f; color: var(--bad); padding: 10px 14px; border-radius: 8px; margin: 0 20px; }
-  .bright { display: flex; align-items: center; gap: 10px; }
-  .bright output { width: 44px; text-align: right; color: var(--dim); }
-  #genColors { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .hero { padding: 14px; }
+  .hero .caption { display: flex; align-items: center; gap: 10px; margin: 12px 4px 0; color: var(--text2); font-size: 12px; }
+
+  /* ---------- effects gallery ---------- */
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 22px 0 14px; }
+  .chip { border-radius: 99px; min-height: 30px; padding: 3px 14px; }
+  .chip.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  .chips input[type=text] { margin-left: auto; width: 220px; }
+  #effectGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .fx { display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 10px; border-radius: 8px; border: 1px solid var(--stroke);
+        background: var(--card); text-align: left; min-height: 0; }
+  .fx:hover { background: var(--card-hover); }
+  .fx .cover { aspect-ratio: 1 / 1; border-radius: 6px; transition: transform .15s; }
+  .fx:hover .cover { transform: scale(1.02); }
+  .fx b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fx span { color: var(--text2); font-size: 12px; margin-top: -6px; }
+  .fx.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .fx.broken .cover { filter: grayscale(1) brightness(.5); }
+  .fx.broken span { color: var(--bad); }
+  #paramsCard .top { display: flex; align-items: center; gap: 14px; }
+  #paramsCard .cover { width: 56px; height: 56px; border-radius: 8px; flex: none; }
+  #paramsCard h2 { margin: 0; font-size: 20px; }
+
+  /* ---------- devices ---------- */
+  #devices { display: flex; flex-direction: column; gap: 4px; }
+  #devices .row .meta { color: var(--text2); font-size: 12px; }
+  #devices .row .label div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tune { display: none; margin: -4px 0 4px; padding: 12px 18px 12px 74px; background: #2a2a2a; border: 1px solid var(--stroke); border-top: 0; border-radius: 0 0 6px 6px; }
+  .tune.open { display: block; }
+  .tune label { display: grid; grid-template-columns: 90px 1fr 44px; align-items: center; gap: 12px; margin: 4px 0; }
+  .tune input[type=range] { width: 100%; }
+  .tune output { color: var(--text2); text-align: right; }
+
+  /* ---------- generator ---------- */
+  #genColors { display: flex; flex-wrap: wrap; gap: 10px; }
   #genColors .swatch { position: relative; }
-  #genColors .swatch input[type=color] { width: 46px; height: 46px; padding: 3px; cursor: pointer; }
-  #genColors .swatch button { position: absolute; right: -6px; top: -6px; width: 18px; height: 18px; padding: 0;
-                              border-radius: 99px; font-size: 11px; line-height: 18px; display: none; }
+  #genColors .swatch input[type=color] { width: 56px; height: 56px; padding: 4px; border-radius: 8px; }
+  #genColors .swatch button { position: absolute; right: -7px; top: -7px; width: 20px; height: 20px; min-height: 0; padding: 0;
+                              border-radius: 99px; font-size: 12px; line-height: 18px; display: none; }
   #genColors .swatch:hover button { display: block; }
-  #genColors .add { width: 46px; height: 46px; font-size: 20px; padding: 0; }
-  #genResult { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-  #genResult .now { margin: 0 0 8px; }
-  #genResult input[type=text] { flex: 1; width: auto; }
+  #genColors .add { width: 56px; height: 56px; font-size: 22px; padding: 0; border-style: dashed; background: none; border-radius: 8px; }
+  #genResult { display: none; }
+  #genResult input[type=text] { width: 220px; }
+
+  /* ---------- command palette ---------- */
+  #palette { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; z-index: 10; }
+  #palette .box { width: min(560px, 92vw); background: #2c2c2c; border: 1px solid #3d3d3d; border-radius: 8px; box-shadow: 0 16px 48px rgba(0,0,0,.5); overflow: hidden; }
+  #palette input { width: 100%; height: 48px; border: 0; border-bottom: 1px solid #3d3d3d; border-radius: 0; background: none; padding: 0 16px; font-size: 15px; }
+  #palette input:focus { outline: none; border-bottom: 1px solid var(--accent); }
+  #palette ul { list-style: none; margin: 0; padding: 6px; max-height: 50vh; overflow-y: auto; }
+  #palette li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 5px; cursor: pointer; }
+  #palette li .dot { width: 18px; height: 18px; border-radius: 5px; flex: none; background: var(--ctl); }
+  #palette li small { margin-left: auto; color: var(--text3); }
+  #palette li.sel { background: rgba(255,255,255,.08); }
+  #palette .empty { padding: 14px 16px; color: var(--text2); }
+
+  @media (max-width: 860px) {
+    .app { flex-direction: column; }
+    nav.side { position: static; height: auto; flex: none; flex-direction: row; flex-wrap: wrap; }
+    .brand, .now, nav.side .grow { display: none; }
+    .navitem .key { display: none; }
+    main { border-radius: 0; }
+    .page { padding: 20px 16px 40px; }
+    .row { flex-wrap: wrap; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>Glowstarling</h1>
-  <span id="status" class="pill">connecting…</span>
-  <span id="wowpill" class="pill" hidden></span>
-  <span class="spacer"></span>
-  <button id="lights">Turn lights off</button>
-</header>
-<div id="error"></div>
-<main>
-  <div>
-    <section>
-      <h2>Layout</h2>
-      <div id="stage"><canvas id="leds"></canvas></div>
-      <p class="hint">Drag devices to where they sit in your setup; drag the corner to resize. Effects flow across this canvas, so devices placed side by side light up like one surface.</p>
-    </section>
+<div class="app">
+  <nav class="side" aria-label="Pages">
+    <div class="brand">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#60cdff" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.9 6.6L22 9.3l-5.4 4.8 1.6 7.1L12 17.6 5.8 21.2l1.6-7.1L2 9.3l7.1-.7z"/></svg>
+      Glowstarling
+    </div>
+    <button class="now" id="now" title="Show this effect's settings">
+      <span class="cover" id="nowCover"></span>
+      <span style="min-width:0"><b id="nowName">…</b><span id="nowMeta"></span></span>
+    </button>
+    <button class="navitem" data-page="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+    <button class="navitem" data-page="effects"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Effects</button>
+    <button class="navitem" data-page="create"><svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>Create an effect</button>
+    <button class="navitem" data-page="layout"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 14h6v3H7zM15 8h3v9h-3z"/></svg>Layout</button>
+    <button class="navitem" data-page="devices"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 11h1M9 11h1M12 11h1M15 11h1M18 11h0M7 14h10"/></svg>Devices</button>
+    <button class="navitem" data-page="games"><svg viewBox="0 0 24 24"><path d="M6 9h4M8 7v4M15 10h.01M18 12h.01M7.5 5h9A5.5 5.5 0 0 1 22 10.5v3a4.5 4.5 0 0 1-8 2.8l-.6-.8h-2.8l-.6.8a4.5 4.5 0 0 1-8-2.8v-3A5.5 5.5 0 0 1 7.5 5z"/></svg>Games</button>
+    <div class="grow"></div>
+    <button class="navitem" id="openPalette"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Search<span class="key"><kbd>Ctrl K</kbd></span></button>
+    <button class="navitem" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>Settings</button>
+  </nav>
+
+  <main>
+    <div class="page">
+      <div class="head">
+        <h1 id="title">Home</h1>
+        <span id="status" class="pill">connecting…</span>
+        <span id="gamepill" class="pill" hidden></span>
+        <span class="grow"></span>
+        <button id="lights">Turn lights off</button>
+      </div>
+      <div id="error"></div>
+
+      <!-- ===== Home ===== -->
+      <section data-view="home">
+        <div class="card hero">
+          <div class="stagewrap" id="homeStage"></div>
+          <div class="caption">Live preview<span class="grow"></span><button class="small subtle" data-go="layout">Arrange devices</button></div>
+        </div>
+        <h2>Lighting</h2>
+        <div class="rows">
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <label class="label" for="effect">Effect<small>Flows across every device on the layout</small></label>
+            <div class="ctl"><select id="effect"></select><button class="small subtle" data-go="effects">Settings</button></div>
+          </div>
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+            <label class="label" for="brightness">Brightness</label>
+            <div class="ctl bright"><input type="range" id="brightness" min="5" max="100" step="5"><output id="bval"></output></div>
+          </div>
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M5 4h14v17l-7-4-7 4z"/></svg>
+            <label class="label" for="profile">Profile<small>Keeps an effect, its settings and a brightness. While one is picked, changes go to it.</small></label>
+            <div class="ctl"><select id="profile"></select><button id="saveProfile" class="small">Save as…</button><button id="deleteProfile" class="small subtle">Delete</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Effects ===== -->
+      <section data-view="effects" hidden>
+        <div class="card" id="paramsCard">
+          <div class="top"><span class="cover" id="pcCover"></span><div class="grow"><h2 id="pcName"></h2><div class="hint" style="margin:2px 0 0">Now showing · changes apply right away</div></div></div>
+          <div class="group" id="params" style="margin-top:14px"></div>
+        </div>
+        <div class="chips" role="group" aria-label="Filter effects">
+          <button class="chip on" data-filter="all">All</button>
+          <button class="chip" data-filter="react">Reacts to you</button>
+          <button class="chip" data-filter="mine">Made by me</button>
+          <input type="text" id="fxSearch" placeholder="Search effects" aria-label="Search effects">
+        </div>
+        <div id="effectGrid"></div>
+      </section>
+
+      <!-- ===== Create ===== -->
+      <section data-view="create" hidden>
+        <div class="card">
+          <div class="hint" style="margin:0 0 12px">Pick your favorite colors and a pattern; every Generate makes a new effect from them.</div>
+          <div id="genColors"></div>
+        </div>
+        <div class="rows" style="margin-top:4px">
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M3 12c3-6 6 6 9 0s6 6 9 0"/></svg>
+            <label class="label" for="genPattern">Pattern</label>
+            <div class="ctl"><select id="genPattern"></select></div>
+          </div>
+        </div>
+        <div class="links" style="margin-top:16px">
+          <button id="generate" class="primary">Generate</button>
+          <button id="genShuffle">Random colors</button>
+        </div>
+        <div id="genResult">
+          <h2>Now showing: <span id="genName"></span></h2>
+          <div class="row">
+            <label class="label" for="genKeepName">Like it? Keep it<small>It joins your effects, where you can still change its colors and speed. Not quite? Press Generate again for another take.</small></label>
+            <div class="ctl"><input type="text" id="genKeepName" maxlength="40"><button id="genKeep" class="primary">Keep it</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Layout ===== -->
+      <section data-view="layout" hidden>
+        <div class="card"><div class="stagewrap" id="layoutStage"><div id="stage"><canvas id="glow"></canvas><canvas id="leds"></canvas></div></div></div>
+        <p class="hint">Drag devices to where they sit in your setup; drag the corner to resize. Effects flow across this canvas, so devices placed side by side light up like one surface.</p>
+      </section>
+
+      <!-- ===== Devices ===== -->
+      <section data-view="devices" hidden>
+        <div id="devices"></div>
+        <p class="hint">Turn a device off to leave it to other apps. Adjust sets its brightness and color balance.</p>
+      </section>
+
+      <!-- ===== Games ===== -->
+      <section data-view="games" hidden>
+        <p class="hint" style="margin:0 2px 12px">While a game is in front, its lighting takes over every device and follows what happens in the game. Leave the game and your effect comes back.</p>
+        <div id="gamesList"></div>
+      </section>
+
+      <!-- ===== Settings ===== -->
+      <section data-view="settings" hidden>
+        <div class="rows">
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8 13h8M8 17h5"/></svg>
+            <div class="label">Settings file<small>config.toml: everything on these pages, plus LED counts for fans and strips</small></div>
+            <div class="ctl"><button data-open="config">Open</button></div>
+          </div>
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+            <div class="label">My effects folder<small>Your own Lua effects and the ones you kept from the generator</small></div>
+            <div class="ctl"><button data-open="effects">Open</button></div>
+          </div>
+          <div class="row">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h10M4 18h7"/></svg>
+            <div class="label">Log<small>What Glowstarling did, and any problems</small></div>
+            <div class="ctl"><button data-open="log">Open</button></div>
+          </div>
+        </div>
+        <p class="hint">Tip: press <kbd>Ctrl K</kbd> anywhere to switch effects, profiles or pages.</p>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="palette" hidden>
+  <div class="box" role="dialog" aria-label="Search">
+    <input type="text" id="palInput" placeholder="Search effects, profiles, pages…" autocomplete="off" spellcheck="false">
+    <ul id="palList" role="listbox"></ul>
   </div>
-  <div>
-    <section>
-      <h2>Profile</h2>
-      <select id="profile"></select>
-      <div class="links" style="margin-top:8px">
-        <button id="saveProfile">Save as profile…</button>
-        <button id="deleteProfile">Delete profile</button>
-      </div>
-      <p class="hint">A profile keeps an effect, its settings and a brightness. While one is picked, changes below go to it.</p>
-    </section>
-    <section>
-      <h2>Effect</h2>
-      <select id="effect"></select>
-      <div id="params"></div>
-      <h2 style="margin-top:16px">Brightness</h2>
-      <div class="bright"><input type="range" id="brightness" min="5" max="100" step="5"><output id="bval"></output></div>
-    </section>
-    <section>
-      <h2>Create an effect</h2>
-      <div id="genColors"></div>
-      <label class="row"><span>Pattern</span><select id="genPattern" style="width:auto"></select></label>
-      <div class="links">
-        <button id="generate" class="primary">Generate</button>
-        <button id="genShuffle">Random colors</button>
-      </div>
-      <div id="genResult">
-        <p class="now">Now showing: <b id="genName"></b>. Not quite? Press Generate again for another take.</p>
-        <div class="links"><input type="text" id="genKeepName" maxlength="40"><button id="genKeep">Keep it</button></div>
-      </div>
-      <p class="hint">Pick your favorite colors and a pattern; every Generate makes a new effect from them. Keep the ones you like: they join the effect list, where you can still change their colors and speed.</p>
-    </section>
-    <section>
-      <h2>World of Warcraft</h2>
-      <label class="row"><span>Read the game (needs the Glowstarling addon)</span><input type="checkbox" id="wowEnabled"></label>
-      <label class="row"><span>Switch all devices to WoW lighting while playing</span><input type="checkbox" id="wowTakeover"></label>
-      <label class="row"><span>Settings for</span><select id="wowClass" style="width:auto"></select></label>
-      <div id="wowParams"></div>
-      <div class="links"><button id="wowReset" class="small">Use the settings for all classes</button></div>
-      <p class="hint">Pick a class to give it its own look; it applies to every character of that class.</p>
-    </section>
-    <section class="devices">
-      <h2>Devices</h2>
-      <div id="devices"></div>
-    </section>
-    <section>
-      <h2>Files</h2>
-      <div class="links">
-        <button data-open="config">Settings file</button>
-        <button data-open="effects">My effects folder</button>
-        <button data-open="log">Log</button>
-      </div>
-    </section>
-  </div>
-</main>
+</div>
+
 <script>
 "use strict";
 const token = location.hash.slice(1);
@@ -183,52 +365,169 @@ function debounce(fn, ms) {
 
 const send = (path, body) => api(path, body).then(() => { showError(null); setTimeout(refresh, 1200); }).catch(showError);
 
-// ---------- header ----------
-function renderHeader() {
-  const s = $("status");
-  if (state.problem) { s.textContent = state.problem; s.className = "pill bad"; }
-  else if (!state.connected) { s.textContent = "Waiting for OpenRGB"; s.className = "pill bad"; }
-  else { s.textContent = `Connected · ${state.devices.filter(d => d.slot !== null).length} devices`; s.className = "pill ok"; }
-  const w = $("wowpill");
-  w.hidden = !state.wow.status;
-  w.textContent = state.wow.status ? `WoW: ${state.wow.status}` : "";
-  $("lights").textContent = state.lights_on ? "Turn lights off" : "Turn lights on";
-  $("lights").className = state.lights_on ? "" : "primary";
+// ---------- pages ----------
+// The key to the settings is in the URL's #, so the page we're on is kept elsewhere.
+const PAGES = { home: "Home", effects: "Effects", create: "Create an effect", layout: "Layout",
+  devices: "Devices", games: "Games", settings: "Settings" };
+let page = "home";
+
+function go(p) {
+  if (!PAGES[p]) p = "home";
+  page = p;
+  try { sessionStorage.setItem("page", p); } catch (_) { /* private mode */ }
+  $("title").textContent = PAGES[p];
+  for (const s of document.querySelectorAll("[data-view]")) s.hidden = s.dataset.view !== p;
+  for (const b of document.querySelectorAll(".navitem[data-page]")) b.classList.toggle("on", b.dataset.page === p);
+  // One live preview: shown big on Home, editable on Layout.
+  const stage = $("stage");
+  (p === "layout" ? $("layoutStage") : $("homeStage")).append(stage);
+  stage.classList.toggle("edit", p === "layout");
+  window.scrollTo(0, 0);
+}
+for (const b of document.querySelectorAll("[data-page]")) b.onclick = () => go(b.dataset.page);
+for (const b of document.querySelectorAll("[data-go]")) b.onclick = () => go(b.dataset.go);
+$("now").onclick = () => go("effects");
+
+// ---------- effect covers ----------
+// A picture for each effect, made from its colors so your own effects get one too.
+const KNOWN_COVERS = {
+  rainbow_wave: "linear-gradient(135deg,#ff4d6d,#ffb347,#5cf28f,#4cc9ff,#9b6bff)",
+  spectrum_cycle: "conic-gradient(from 90deg,#ff4d6d,#ffb347,#5cf28f,#4cc9ff,#9b6bff,#ff4d6d)",
+  spiral: "conic-gradient(from 0deg at 50% 50%,#ff4d6d,#9b6bff,#4cc9ff,#5cf28f,#ffb347,#ff4d6d)",
+  screen_ambience: "linear-gradient(135deg,#3a86ff,#ff006e 55%,#fb5607)",
+  starry_night: "radial-gradient(circle at 28% 30%,#fff 0 1.5px,transparent 2.5px),radial-gradient(circle at 70% 62%,#9bf 0 1.5px,transparent 2.5px),radial-gradient(circle at 55% 20%,#fcf 0 1px,transparent 2px),radial-gradient(circle at 20% 75%,#ffd 0 1px,transparent 2px),#0b1240",
+  wow: "radial-gradient(circle at 50% 60%,#ffcc4d,#c2410c 45%,#1e1b4b 80%)",
+};
+// Effects that follow what you do; game effects join from the state.
+const REACTS = new Set(["typing_ripple", "audio_visualizer", "screen_ambience"]);
+
+function coverFor(fx, values) {
+  if (!fx) return "#333";
+  if (fx.error) return "#3a3a3a";
+  if (KNOWN_COVERS[fx.id]) return KNOWN_COVERS[fx.id];
+  const cs = [...new Set(Object.keys(fx.params || {}).sort().map(k => (values || fx.params)[k]).filter(isColor))]
+    .filter(c => c.toLowerCase() !== "#000000");
+  if (cs.length >= 2) return `linear-gradient(135deg,${cs.join(",")})`;
+  if (cs.length === 1) return `radial-gradient(circle at 50% 55%,${cs[0]},${cs[0]}55 45%,#0c0c0e 75%)`;
+  let h = 0;
+  for (const ch of fx.id) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `linear-gradient(135deg,hsl(${h} 90% 60%),hsl(${(h + 70) % 360} 90% 55%))`;
 }
 
-$("lights").onclick = () => { state.lights_on = !state.lights_on; renderHeader(); send("/api/lights", { on: state.lights_on }); };
+const currentFx = () => state.effects.find(e => e.id === state.effect.name);
+const currentValues = () => Object.assign({}, (currentFx() || {}).params, state.effect.params || {});
+
+// ---------- header and sidebar ----------
+function renderHeader() {
+  const s = $("status");
+  const n = state.devices.filter(d => d.slot !== null).length;
+  if (state.problem) { s.textContent = state.problem; s.className = "pill bad"; }
+  else if (!state.connected) { s.textContent = "Waiting for OpenRGB"; s.className = "pill bad"; }
+  else { s.textContent = `Connected · ${n} devices`; s.className = "pill ok"; }
+  const playing = state.games.find(g => g.status);
+  const w = $("gamepill");
+  w.hidden = !playing;
+  w.textContent = playing ? `${playing.name}: ${playing.status}` : "";
+  $("lights").textContent = state.lights_on ? "Turn lights off" : "Turn lights on";
+  $("lights").className = state.lights_on ? "" : "primary";
+  const fx = currentFx();
+  const leds = state.devices.reduce((sum, d) => sum + (d.slot !== null && d.enabled ? d.leds.length : 0), 0);
+  $("nowName").textContent = fx ? fx.name : state.effect.name;
+  $("nowMeta").textContent = state.lights_on ? `${n} devices · ${leds} LEDs` : "Lights off";
+  $("nowCover").style.background = coverFor(fx, currentValues());
+  $("nowCover").style.opacity = state.lights_on ? 1 : .35;
+}
+
+$("lights").onclick = () => toggleLights();
+function toggleLights() { state.lights_on = !state.lights_on; renderHeader(); send("/api/lights", { on: state.lights_on }); }
 
 // ---------- effect and its settings ----------
+const fxLabel = (e) => e.name + (e.builtin ? "" : e.id === "generated" ? " (generated, not kept)" : " (yours)") + (e.error ? " – broken" : "");
+
 function renderEffect() {
   const sel = $("effect");
   if (document.activeElement !== sel) {
     sel.replaceChildren(...state.effects.map(e => {
       const o = document.createElement("option");
       o.value = e.id;
-      o.textContent = e.name + (e.builtin ? "" : e.id === "generated" ? " (generated, not kept)" : " (yours)") + (e.error ? " – broken" : "");
+      o.textContent = fxLabel(e);
       o.disabled = !!e.error;
       return o;
     }));
     sel.value = state.effect.name;
   }
   // Rebuild the settings only when they changed, so an open color picker stays open.
-  const key = JSON.stringify([state.effect, (state.effects.find(e => e.id === state.effect.name) || {}).params]);
+  const key = JSON.stringify([state.effect, (currentFx() || {}).params]);
   if (key !== renderedParams && !$("params").contains(document.activeElement)) { renderedParams = key; renderParams(); }
   const b = $("brightness");
   if (document.activeElement !== b) { b.value = Math.round(state.brightness * 100); $("bval").value = b.value + "%"; }
+  renderEffectGrid();
 }
 
-$("effect").onchange = (ev) => send("/api/effect", { name: ev.target.value });
+const pickEffect = (id) => {
+  state.effect = { name: id, params: {} };
+  renderHeader();
+  renderEffect();
+  send("/api/effect", { name: id });
+};
+$("effect").onchange = (ev) => pickEffect(ev.target.value);
 
 const pretty = (k) => k.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 
 function renderParams() {
-  const fx = state.effects.find(e => e.id === state.effect.name);
+  const fx = currentFx();
   const box = $("params");
   box.replaceChildren();
-  if (!fx || !fx.params) return;
-  const values = Object.assign({}, fx.params, state.effect.params || {});
+  $("pcName").textContent = fx ? fx.name : state.effect.name;
+  $("pcCover").style.background = coverFor(fx, currentValues());
+  box.hidden = !fx || !fx.params || !Object.keys(fx.params).length;
+  if (box.hidden) return;
+  const values = currentValues();
   paramRows(box, fx.params, values, debounce(() => send("/api/params", values), 350));
+}
+
+// ---------- effects gallery ----------
+let fxFilter = "all";
+let renderedGrid = "";
+for (const c of document.querySelectorAll("[data-filter]")) c.onclick = () => {
+  fxFilter = c.dataset.filter;
+  for (const o of document.querySelectorAll("[data-filter]")) o.classList.toggle("on", o === c);
+  renderEffectGrid(true);
+};
+$("fxSearch").oninput = () => renderEffectGrid(true);
+
+function renderEffectGrid(force) {
+  const q = $("fxSearch").value.trim().toLowerCase();
+  const key = JSON.stringify([state.effects, state.effect, fxFilter, q]);
+  if (!force && key === renderedGrid) return;
+  renderedGrid = key;
+  const shown = state.effects.filter(e =>
+    (fxFilter === "all" || (fxFilter === "react" ? REACTS.has(e.id) : !e.builtin)) &&
+    (!q || e.name.toLowerCase().includes(q)));
+  $("effectGrid").replaceChildren(...shown.map(e => {
+    const b = document.createElement("button");
+    const on = e.id === state.effect.name;
+    b.className = "fx" + (on ? " on" : "") + (e.error ? " broken" : "");
+    b.disabled = !!e.error;
+    b.title = e.error || (on ? "Showing now" : "Show " + e.name);
+    const cover = document.createElement("div");
+    cover.className = "cover";
+    cover.style.background = coverFor(e, on ? currentValues() : null);
+    const name = document.createElement("b");
+    name.textContent = e.name;
+    const tag = document.createElement("span");
+    tag.textContent = e.error ? "Broken: see the log" : on ? "Showing now" : e.builtin ? (REACTS.has(e.id) ? "Reacts to you" : "Built-in")
+      : e.id === "generated" ? "Generated, not kept" : "Yours";
+    b.append(cover, name, tag);
+    b.onclick = () => { if (!on) pickEffect(e.id); };
+    return b;
+  }));
+  if (!shown.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = fxFilter === "mine" && !q ? "No effects of your own yet. Make one on Create an effect." : "No effects match.";
+    $("effectGrid").append(p);
+  }
 }
 
 const isColor = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
@@ -308,7 +607,8 @@ function renderProfiles() {
   sel.value = state.profile || "";
   $("deleteProfile").disabled = !state.profile;
 }
-$("profile").onchange = (ev) => send("/api/profile", { action: "use", name: ev.target.value });
+const useProfile = (name) => send("/api/profile", { action: "use", name });
+$("profile").onchange = (ev) => useProfile(ev.target.value);
 $("saveProfile").onclick = () => {
   const name = prompt("Name for this profile (an existing name is replaced):", state.profile || "");
   if (name && name.trim()) send("/api/profile", { action: "save", name: name.trim() });
@@ -399,55 +699,116 @@ $("genKeep").onclick = async () => {
 
 renderGenColors();
 
-// ---------- WoW ----------
-function renderWow() {
-  $("wowEnabled").checked = state.wow.enabled;
-  $("wowTakeover").checked = state.wow.takeover;
-  $("wowTakeover").disabled = !state.wow.enabled;
-  renderWowParams();
-}
-const CLASSES = ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
-  "death_knight", "monk", "demon_hunter", "evoker"];
-let wowPick = null; // class picked in the list; null until the page first loads
-let renderedWow = "";
+// ---------- games ----------
+// One block per game integration, built once and then kept up to date, so a
+// slider being moved or a list being open isn't rebuilt under the pointer.
+const gameUi = {};
 
-function renderWowParams() {
-  const sel = $("wowClass");
-  if (wowPick === null) wowPick = state.wow.class || "";
-  if (document.activeElement !== sel) {
-    sel.replaceChildren(...[["", "All classes"], ...CLASSES.map(c => [c, pretty(c) + (state.wow.classes[c] ? " *" : "")])].map(([v, t]) => {
+function renderGames() {
+  for (const g of state.games) REACTS.add(g.effect);
+  const ids = state.games.map(g => g.id).join();
+  if ($("gamesList").dataset.ids !== ids) {
+    $("gamesList").dataset.ids = ids;
+    $("gamesList").replaceChildren(...state.games.map(gameBlock));
+  }
+  for (const g of state.games) updateGame(g);
+}
+
+function gameRow(label, hint, control) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const l = document.createElement("label");
+  l.className = "label";
+  l.textContent = label;
+  if (control.id) l.htmlFor = control.id;
+  if (hint) { const s = document.createElement("small"); s.textContent = hint; l.append(s); }
+  const ctl = document.createElement("div");
+  ctl.className = "ctl";
+  ctl.append(control);
+  row.append(l, ctl);
+  return { row, ctl, hint: l.querySelector("small") };
+}
+
+function gameBlock(g) {
+  const ui = gameUi[g.id] = { pick: null, rendered: "" };
+  const block = document.createElement("section");
+  block.style.marginBottom = "28px";
+  const head = document.createElement("div");
+  head.className = "head";
+  head.style.margin = "0 0 10px";
+  const h = document.createElement("h2");
+  h.style.margin = "0";
+  h.style.fontSize = "20px";
+  h.textContent = g.name;
+  ui.pill = document.createElement("span");
+  ui.pill.className = "pill ok";
+  head.append(h, ui.pill);
+
+  const rows = document.createElement("div");
+  rows.className = "rows";
+  ui.enabled = Object.assign(document.createElement("input"), { type: "checkbox", id: `game-${g.id}-enabled` });
+  ui.enabled.onchange = () => send("/api/game", { id: g.id, enabled: ui.enabled.checked });
+  ui.takeover = Object.assign(document.createElement("input"), { type: "checkbox", id: `game-${g.id}-takeover` });
+  ui.takeover.onchange = () => send("/api/game", { id: g.id, takeover: ui.takeover.checked });
+  rows.append(gameRow("Read the game", g.needs, ui.enabled).row,
+    gameRow(`Switch all devices to ${g.name} lighting while playing`, "", ui.takeover).row);
+
+  if (g.variants) {
+    const label = g.variants.label.toLowerCase();
+    ui.variant = Object.assign(document.createElement("select"), { id: `game-${g.id}-variant` });
+    ui.variant.onchange = () => { ui.pick = ui.variant.value; ui.rendered = ""; updateGame(state.games.find(x => x.id === g.id)); };
+    ui.reset = Object.assign(document.createElement("button"), { className: "small", textContent: `Use the settings for all ${g.variants.plural}` });
+    ui.reset.onclick = () => { if (ui.pick) send("/api/game_params", { id: g.id, variant: ui.pick, params: {} }); };
+    const r = gameRow("Settings for", `Pick a ${label} to give it its own look.`, ui.variant);
+    r.ctl.append(ui.reset);
+    rows.append(r.row);
+  }
+  const look = document.createElement("h2");
+  look.textContent = "Look";
+  ui.params = document.createElement("div");
+  ui.params.className = "group";
+  block.append(head, rows, look, ui.params);
+  return block;
+}
+
+function updateGame(g) {
+  const ui = gameUi[g.id];
+  ui.pill.hidden = !g.status;
+  ui.pill.textContent = g.status ? "Playing: " + g.status : "";
+  ui.enabled.checked = g.enabled;
+  ui.takeover.checked = g.takeover;
+  ui.takeover.disabled = !g.enabled;
+  const own = g.own || {};
+  if (ui.pick === null) ui.pick = g.variant || "";
+  if (ui.variant && document.activeElement !== ui.variant) {
+    const all = `All ${g.variants.plural}`;
+    ui.variant.replaceChildren(...[["", all], ...g.variants.list.map(v => [v, pretty(v) + (own[v] ? " *" : "")])].map(([v, t]) => {
       const o = document.createElement("option");
-      o.value = v; o.textContent = t + (v && v === state.wow.class ? " (playing)" : "");
+      o.value = v; o.textContent = t + (v && v === g.variant ? " (playing)" : "");
       return o;
     }));
-    sel.value = wowPick;
+    ui.variant.value = ui.pick;
   }
-  const fx = state.effects.find(e => e.id === "wow");
-  const key = JSON.stringify([wowPick, state.wow.params, state.wow.classes, fx && fx.params]);
-  const box = $("wowParams");
-  $("wowReset").hidden = !wowPick || !state.wow.classes[wowPick];
-  if (key === renderedWow || box.contains(document.activeElement)) return;
-  renderedWow = key;
-  box.replaceChildren();
+  if (ui.reset) ui.reset.hidden = !ui.pick || !own[ui.pick];
+
+  const fx = state.effects.find(e => e.id === g.effect);
+  const key = JSON.stringify([ui.pick, g.params, own, fx && fx.params]);
+  if (key === ui.rendered || ui.params.contains(document.activeElement)) return;
+  ui.rendered = key;
+  ui.params.replaceChildren();
   if (!fx || !fx.params) return;
-  const main = Object.assign({}, fx.params, state.wow.params || {});
-  const own = wowPick ? Object.assign({}, state.wow.classes[wowPick] || {}) : null;
-  const values = Object.assign({}, main, own || {});
-  const pick = wowPick;
+  const main = Object.assign({}, fx.params, g.params || {});
+  const values = Object.assign({}, main, (ui.pick && own[ui.pick]) || {});
+  const pick = ui.pick;
   const save = debounce(() => {
-    if (!pick) return send("/api/wow_params", { class: "", params: values });
-    // A class keeps only what differs from the settings for all classes.
+    if (!pick) return send("/api/game_params", { id: g.id, variant: "", params: values });
+    // A variant keeps only what differs from the settings for all of them.
     const diff = {};
     for (const k of Object.keys(values)) if (values[k] !== main[k]) diff[k] = values[k];
-    send("/api/wow_params", { class: pick, params: diff });
+    send("/api/game_params", { id: g.id, variant: pick, params: diff });
   }, 400);
-  paramRows(box, fx.params, values, save);
+  paramRows(ui.params, fx.params, values, save);
 }
-$("wowClass").onchange = (ev) => { wowPick = ev.target.value; renderedWow = ""; renderWowParams(); };
-$("wowReset").onclick = () => { if (wowPick) send("/api/wow_params", { class: wowPick, params: {} }); };
-
-$("wowEnabled").onchange = (ev) => send("/api/wow", { enabled: ev.target.checked });
-$("wowTakeover").onchange = (ev) => send("/api/wow", { takeover: ev.target.checked });
 
 // ---------- devices ----------
 function deviceEdit(d, extra) {
@@ -498,36 +859,59 @@ function tunePanel(d) {
   return { panel, key };
 }
 
+const KIND_ICONS = {
+  keyboard: '<rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 11h1M9 11h1M12 11h1M15 11h1M7 14h10"/>',
+  mouse: '<rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/>',
+  dram: '<rect x="3" y="7" width="18" height="10" rx="1"/><path d="M7 17v3M11 17v3M15 17v3M7 10h2M11 10h2M15 10h2"/>',
+  motherboard: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="8" y="8" width="8" height="8"/>',
+  cooler: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 4v6M20 12h-6M12 20v-6M4 12h6"/>',
+  ledstrip: '<path d="M3 12h18"/><circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/>',
+};
+// OpenRGB's device types, as the engine names them.
+const KIND_ICON_OF = { keyboard: "keyboard", keypad: "keyboard", mouse: "mouse", ram: "dram", motherboard: "motherboard",
+  cooler: "cooler", "led strip": "ledstrip", light: "ledstrip" };
+function kindIcon(kind) {
+  const path = KIND_ICONS[KIND_ICON_OF[kind]] || '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3"/>';
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ico");
+  svg.innerHTML = path;
+  return svg;
+}
+
 function renderDeviceList() {
   const box = $("devices");
   box.replaceChildren(...state.devices.flatMap(d => {
     const item = document.createElement("div");
-    item.className = "item";
+    item.className = "row";
     const check = document.createElement("input");
     check.type = "checkbox";
     check.checked = d.enabled;
     check.title = "Let Glowstarling light this device";
+    check.setAttribute("aria-label", "Light " + d.name);
     check.onchange = () => send("/api/devices", [deviceEdit(d, { enabled: check.checked })]);
     const name = document.createElement("div");
-    name.className = "name";
+    name.className = "label";
     const title = document.createElement("div");
     title.textContent = d.name;
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `${d.kind} · ${d.leds.length || "no"} LEDs` + (d.duplicate_name ? ` · ${d.location.split(",").pop().trim()}` : "");
+    meta.textContent = `${pretty(d.kind)} · ${d.leds.length || "no"} LEDs` + (d.duplicate_name ? ` · ${d.location.split(",").pop().trim()}` : "");
     name.append(title, meta);
-    item.append(check, name);
-    if (d.slot === null) return [item];
+    const ctl = document.createElement("div");
+    ctl.className = "ctl";
+    item.append(kindIcon(d.kind), name, ctl);
+    if (d.slot === null) { ctl.append(check); return [item]; }
     const { panel, key } = tunePanel(d);
     const adjust = document.createElement("button");
-    adjust.className = "small";
+    adjust.className = "small subtle";
     adjust.textContent = "Adjust";
     adjust.title = "Brightness and color balance for this device";
     adjust.onclick = () => {
       panel.classList.toggle("open");
       if (panel.classList.contains("open")) tuneOpen.add(key); else tuneOpen.delete(key);
     };
-    item.append(adjust);
+    ctl.append(adjust, check);
     return [item, panel];
   }));
 }
@@ -535,6 +919,7 @@ function renderDeviceList() {
 // ---------- layout canvas ----------
 const stage = $("stage");
 const canvas = $("leds");
+const glow = $("glow");
 
 function renderBoxes() {
   for (const el of [...stage.querySelectorAll(".dev")]) el.remove();
@@ -601,13 +986,20 @@ function startDrag(ev, index, mode) {
   };
 }
 
+function fitCanvas(c, w, h, scale) {
+  if (c.width !== Math.round(w * scale) || c.height !== Math.round(h * scale)) {
+    c.width = Math.round(w * scale);
+    c.height = Math.round(h * scale);
+  }
+}
+
 function drawLeds() {
+  requestAnimationFrame(drawLeds);
+  // Only Home and Layout show the preview; elsewhere, don't spend the CPU.
+  if (page !== "home" && page !== "layout") return;
   const dpr = window.devicePixelRatio || 1;
   const w = stage.clientWidth, h = stage.clientHeight;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
+  fitCanvas(canvas, w, h, dpr);
   const g = canvas.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
@@ -631,8 +1023,89 @@ function drawLeds() {
       });
     }
   }
-  requestAnimationFrame(drawLeds);
+  // The soft glow behind the LEDs on Home: a small, blurred copy.
+  if (page === "home") {
+    fitCanvas(glow, w, h, 0.25);
+    const gg = glow.getContext("2d");
+    gg.clearRect(0, 0, glow.width, glow.height);
+    gg.drawImage(canvas, 0, 0, glow.width, glow.height);
+  }
 }
+
+// ---------- command palette (Ctrl+K) ----------
+let palItems = [], palSel = 0;
+
+function paletteCommands() {
+  const cmds = [];
+  for (const [id, name] of Object.entries(PAGES)) cmds.push({ text: name, hint: "Page", run: () => go(id) });
+  if (state) {
+    for (const e of state.effects) if (!e.error) cmds.push({ text: e.name, hint: e.id === state.effect.name ? "Showing" : "Effect", cover: coverFor(e), run: () => pickEffect(e.id) });
+    cmds.push({ text: "Main settings", hint: "Profile", run: () => useProfile("") });
+    for (const p of state.profiles) cmds.push({ text: p, hint: "Profile", run: () => useProfile(p) });
+    cmds.push({ text: state.lights_on ? "Turn lights off" : "Turn lights on", hint: "Action", run: toggleLights });
+  }
+  cmds.push({ text: "Open the settings file", hint: "Action", run: () => send("/api/open", { what: "config" }) });
+  cmds.push({ text: "Open my effects folder", hint: "Action", run: () => send("/api/open", { what: "effects" }) });
+  cmds.push({ text: "Open the log", hint: "Action", run: () => send("/api/open", { what: "log" }) });
+  return cmds;
+}
+
+function openPalette() {
+  $("palette").hidden = false;
+  $("palInput").value = "";
+  renderPalette();
+  $("palInput").focus();
+}
+const closePalette = () => { $("palette").hidden = true; };
+
+function renderPalette() {
+  const q = $("palInput").value.trim().toLowerCase();
+  const all = paletteCommands();
+  palItems = q ? all.filter(c => c.text.toLowerCase().includes(q) || c.hint.toLowerCase().startsWith(q))
+               .sort((a, b) => a.text.toLowerCase().indexOf(q) - b.text.toLowerCase().indexOf(q)) : all;
+  palSel = Math.min(palSel, Math.max(0, palItems.length - 1));
+  if (!q) palSel = 0;
+  const list = $("palList");
+  list.replaceChildren(...palItems.map((c, i) => {
+    const li = document.createElement("li");
+    li.setAttribute("role", "option");
+    li.className = i === palSel ? "sel" : "";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    if (c.cover) dot.style.background = c.cover;
+    const t = document.createElement("span");
+    t.textContent = c.text;
+    const h = document.createElement("small");
+    h.textContent = c.hint;
+    li.append(dot, t, h);
+    li.onmousemove = () => { if (palSel !== i) { palSel = i; markSel(); } };
+    li.onclick = () => runPalette(i);
+    return li;
+  }));
+  if (!palItems.length) { const p = document.createElement("li"); p.className = "empty"; p.textContent = "Nothing matches."; list.append(p); }
+}
+function markSel() {
+  [...$("palList").children].forEach((li, i) => li.classList.toggle("sel", i === palSel));
+  const li = $("palList").children[palSel];
+  if (li) li.scrollIntoView({ block: "nearest" });
+}
+function runPalette(i) { const c = palItems[i]; closePalette(); if (c) c.run(); }
+
+$("openPalette").onclick = openPalette;
+$("palInput").oninput = renderPalette;
+$("palette").onclick = (ev) => { if (ev.target === $("palette")) closePalette(); };
+$("palInput").onkeydown = (ev) => {
+  if (ev.key === "ArrowDown") { palSel = Math.min(palItems.length - 1, palSel + 1); markSel(); ev.preventDefault(); }
+  else if (ev.key === "ArrowUp") { palSel = Math.max(0, palSel - 1); markSel(); ev.preventDefault(); }
+  else if (ev.key === "Enter") { runPalette(palSel); ev.preventDefault(); }
+  else if (ev.key === "Escape") { closePalette(); ev.preventDefault(); }
+};
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    if ($("palette").hidden) openPalette(); else closePalette();
+  }
+});
 
 // ---------- refresh loops ----------
 async function refresh() {
@@ -645,7 +1118,7 @@ async function refresh() {
     renderProfiles();
     renderEffect();
     renderGenPatterns();
-    renderWow();
+    renderGames();
     if (layoutChanged) { renderBoxes(); listStale = true; }
     // Don't rebuild the list under a slider that is being moved.
     if (listStale && !$("devices").contains(document.activeElement)) { listStale = false; renderDeviceList(); }
@@ -656,12 +1129,18 @@ async function refresh() {
 }
 
 async function pollColors() {
-  try { colors = await api("/api/colors"); } catch (_) { /* refresh() reports problems */ }
+  // The engine only renders the preview while someone asks for it, so ask only when it shows.
+  if (page === "home" || page === "layout") {
+    try { colors = await api("/api/colors"); } catch (_) { /* refresh() reports problems */ }
+  }
   setTimeout(pollColors, 100);
 }
 
 for (const b of document.querySelectorAll("[data-open]")) b.onclick = () => send("/api/open", { what: b.dataset.open });
 
+let startPage = "home";
+try { startPage = sessionStorage.getItem("page") || "home"; } catch (_) { /* private mode */ }
+go(startPage);
 refresh();
 setInterval(refresh, 3000);
 pollColors();

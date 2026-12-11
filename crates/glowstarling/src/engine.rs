@@ -2,7 +2,7 @@
 //!
 //! Resource rules:
 //! - Animated effects run at the configured fps; nothing else wakes the loop.
-//! - When every effect is static and the WoW bridge isn't needed, colors are sent
+//! - When every effect is static and no game needs reading, colors are sent
 //!   once and the loop only wakes twice a second to check for config/device changes.
 //! - A device is sent when its colors change, and otherwise refreshed once a
 //!   second: some controllers (Corsair, for example) fall back to their built-in
@@ -12,7 +12,7 @@ use crate::config::{Config, EffectRef};
 use crate::effects::{self, Effect};
 use crate::inputs::{InputState, Inputs, KeyMap, Needs};
 use crate::layout::{LedPos, Rect, led_positions};
-use crate::wow::{Bridge, WowState};
+use crate::games::{self, GameInfo, Games};
 use anyhow::{Context, Result};
 use openrgb_sdk::{Client, Color, Controller};
 use std::path::{Path, PathBuf};
@@ -77,16 +77,24 @@ const PREVIEW_FOR: Duration = Duration::from_secs(2);
 /// How long a device shows white after its color balance was touched.
 const WHITE_TEST_FOR: Duration = Duration::from_secs(3);
 
+/// A game being played, as the tray and the settings page show it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct GameStatus {
+    pub id: &'static str,
+    /// What is going on: "warlock, in combat".
+    pub summary: String,
+    /// The variant played (a WoW class).
+    pub variant: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub connected: bool,
     pub devices: usize,
     /// Effect names in use, the default effect first.
     pub effects: Vec<String>,
-    /// Set while reading WoW: e.g. "warlock, in combat".
-    pub wow: Option<String>,
-    /// The class being played, while reading WoW.
-    pub wow_class: Option<String>,
+    /// The games in front and being read.
+    pub games: Vec<GameStatus>,
     /// The last problem worth showing, cleared when things work again.
     pub problem: Option<String>,
 }
@@ -163,17 +171,21 @@ struct Group {
     failed: bool,
 }
 
+struct Takeover {
+    game: &'static GameInfo,
+    group: Group,
+    /// Variant (WoW class) whose settings `group` was loaded with; "" for none.
+    variant: &'static str,
+}
+
 struct Scene {
     devices: Vec<Device>,
     groups: Vec<Group>,
-    /// The WoW effect on every device, used instead of `groups` while you play.
-    game: Option<Group>,
-    /// Class whose settings `game` was loaded with.
-    game_class: &'static str,
+    /// Per game: its effect on every device, used instead of `groups` while you play.
+    takeovers: Vec<Takeover>,
     all_static: bool,
-    /// Some effect in `groups` reads the game state itself.
-    groups_read_wow: bool,
-    needs_wow: bool,
+    /// Games some effect in `groups` reads itself (enabled ones only).
+    reads: Vec<&'static str>,
     /// Screen, sound or key presses some effect reads.
     needs: Needs,
     key_map: KeyMap,
@@ -272,36 +284,42 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
     }
 
     let mut built = Vec::with_capacity(groups.len());
-    let mut groups_read_wow = false;
-    let mut all_wow = true;
     for (eref, members) in groups {
         let src = effects::find(effects_dir, &eref.name)?;
-        groups_read_wow |= src.code.contains("wow.");
-        all_wow &= eref.name == GAME_EFFECT;
         let effect = Effect::load(&src, &eref.params)?;
         built.push(Group { effect, devices: members, failed: false });
     }
 
-    let game = if cfg.wow.enabled && cfg.wow.takeover && !all_wow && !devices.is_empty() {
-        let src = effects::find(effects_dir, GAME_EFFECT)?;
-        let effect = Effect::load(&src, &cfg.wow.params_for(""))?;
-        Some(Group { effect, devices: (0..devices.len()).collect(), failed: false })
-    } else {
-        None
-    };
+    let mut reads: Vec<&'static str> = Vec::new();
+    for id in built.iter().flat_map(|g| g.effect.reads_games()) {
+        if !reads.contains(&id) && cfg.game(id).enabled {
+            reads.push(id);
+        }
+    }
+
+    // A game takes over every device while you play, unless every device shows
+    // its effect already.
+    let mut takeovers = Vec::new();
+    for &game in games::ALL {
+        let gc = cfg.game(game.id);
+        let showing_already = built.iter().all(|g| g.effect.id == game.effect);
+        if gc.enabled && gc.takeover && !showing_already && !devices.is_empty() {
+            let src = effects::find(effects_dir, game.effect)?;
+            let effect = Effect::load(&src, &gc.params_for(game, ""))?;
+            let group = Group { effect, devices: (0..devices.len()).collect(), failed: false };
+            takeovers.push(Takeover { game, group, variant: "" });
+        }
+    }
 
     let all_static = built.iter().all(|g| g.effect.is_static);
-    let groups_read_wow = groups_read_wow && cfg.wow.enabled;
-    let needs_wow = groups_read_wow || game.is_some();
-    let needs = built.iter().chain(&game).fold(Needs::default(), |n, g| n.union(g.effect.needs));
+    let needs =
+        built.iter().chain(takeovers.iter().map(|t| &t.group)).fold(Needs::default(), |n, g| n.union(g.effect.needs));
     Ok(Scene {
         devices,
         groups: built,
-        game,
-        game_class: "",
+        takeovers,
         all_static,
-        groups_read_wow,
-        needs_wow,
+        reads,
         needs,
         key_map,
         inputs: InputState::default(),
@@ -316,56 +334,74 @@ fn kind_of(c: &Controller) -> &'static str {
     if c.leds.iter().any(|l| l.name.starts_with("Key: ")) { "keyboard" } else { c.type_name() }
 }
 
-/// The effect that takes over while World of Warcraft is in front.
-const GAME_EFFECT: &str = "wow";
-
 impl Scene {
-    /// Loads the WoW effect again with `class`'s own settings, if it has any.
-    fn use_class(&mut self, cfg: &Config, effects_dir: &Path, class: &'static str) {
-        let Some(g) = &mut self.game else { return };
-        if class == self.game_class {
-            return;
-        }
-        let had_own = cfg.wow.classes.contains_key(self.game_class);
-        self.game_class = class;
-        if !had_own && !cfg.wow.classes.contains_key(class) {
-            return; // same settings either way
-        }
-        match effects::find(effects_dir, GAME_EFFECT).and_then(|src| Effect::load(&src, &cfg.wow.params_for(class))) {
-            Ok(effect) => {
-                log!("WoW: using the settings for {class}.");
-                g.effect = effect;
-                g.failed = false;
+    /// Whether game `id` needs reading: an effect reads it, or it may take over.
+    fn reads_game(&self, id: &str) -> bool {
+        self.reads.contains(&id) || self.takeovers.iter().any(|t| t.game.id == id)
+    }
+
+    /// Loads each game's effect again with the settings of the variant (WoW
+    /// class) being played, if it has its own.
+    fn use_variants(&mut self, cfg: &Config, effects_dir: &Path, games: &Games) {
+        for t in &mut self.takeovers {
+            let Some(variant) = games.get(t.game.id).filter(|g| g.active()).and_then(|g| g.variant()) else {
+                continue;
+            };
+            if variant == t.variant {
+                continue;
             }
-            Err(e) => log!("WoW: could not load the settings for {class}: {e:#}"),
+            let gc = cfg.game(t.game.id);
+            let had_own = gc.has_own(t.game, t.variant);
+            t.variant = variant;
+            if !had_own && !gc.has_own(t.game, variant) {
+                continue; // same settings either way
+            }
+            let name = t.game.short_name;
+            match effects::find(effects_dir, t.game.effect)
+                .and_then(|src| Effect::load(&src, &gc.params_for(t.game, variant)))
+            {
+                Ok(effect) => {
+                    log!("{name}: using the settings for {variant}.");
+                    t.group.effect = effect;
+                    t.group.failed = false;
+                }
+                Err(e) => log!("{name}: could not load the settings for {variant}: {e:#}"),
+            }
         }
     }
 
-    /// Whether the WoW effect is showing instead of the normal effects.
-    fn game_on(&self, wow: &WowState) -> bool {
-        wow.active && self.game.as_ref().is_some_and(|g| !g.failed)
+    /// The game whose effect is showing instead of the normal effects: the first
+    /// one being played.
+    fn takeover(&self, games: &Games) -> Option<&Takeover> {
+        self.takeovers.iter().find(|t| !t.group.failed && games.active(t.game.id))
     }
 
     /// Frames per second needed now: the fastest effect showing, at most `max`.
-    fn fps(&self, wow: &WowState, max: u32) -> u32 {
-        let showing: Vec<&Group> =
-            if self.game_on(wow) { self.game.iter().collect() } else { self.groups.iter().collect() };
+    fn fps(&self, games: &Games, max: u32) -> u32 {
+        let showing: Vec<&Group> = match self.takeover(games) {
+            Some(t) => vec![&t.group],
+            None => self.groups.iter().collect(),
+        };
         showing.iter().filter(|g| !g.effect.is_static).map(|g| g.effect.fps.unwrap_or(max)).max().unwrap_or(max).min(max)
     }
 
     /// Whether colors change from frame to frame right now.
-    fn animated(&self, wow: &WowState) -> bool {
-        !self.all_static || self.groups_read_wow || self.game_on(wow)
+    fn animated(&self, games: &Games) -> bool {
+        !self.all_static || !self.reads.is_empty() || self.takeover(games).is_some()
     }
 
-    fn render(&mut self, t: f64, dt: f64, wow: &WowState, brightness: f32) {
-        if self.game_on(wow) {
-            if let Some(g) = &mut self.game {
-                render_group(g, &mut self.devices, t, dt, wow, &self.inputs, brightness);
+    fn render(&mut self, t: f64, dt: f64, games: &Games, brightness: f32) {
+        let showing = self.takeover(games).map(|tk| tk.game.id);
+        match showing {
+            Some(id) => {
+                if let Some(tk) = self.takeovers.iter_mut().find(|tk| tk.game.id == id) {
+                    render_group(&mut tk.group, &mut self.devices, t, dt, games, &self.inputs, brightness);
+                }
             }
-        } else {
-            for g in &mut self.groups {
-                render_group(g, &mut self.devices, t, dt, wow, &self.inputs, brightness);
+            None => {
+                for g in &mut self.groups {
+                    render_group(g, &mut self.devices, t, dt, games, &self.inputs, brightness);
+                }
             }
         }
         self.rendered_once = true;
@@ -400,7 +436,7 @@ fn render_group(
     devices: &mut [Device],
     t: f64,
     dt: f64,
-    wow: &WowState,
+    games: &Games,
     inputs: &InputState,
     brightness: f32,
 ) {
@@ -408,7 +444,7 @@ fn render_group(
         return;
     }
     let result = (|| -> Result<()> {
-        g.effect.begin_frame(t, dt, wow, inputs)?;
+        g.effect.begin_frame(t, dt, games, inputs)?;
         for &d in &g.devices {
             let dev = &mut devices[d];
             g.effect.set_device_type(dev.type_name)?;
@@ -501,18 +537,16 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
     let mut cfg = Config::load_or_create(&config_path)?;
     let mut was_off = false;
     let mut white_was: Option<usize> = None;
-    let mut game_was_on = false;
-    let mut wow_flags: Option<(bool, bool)> = None;
-    let mut wow_casting: Option<u8> = None;
+    // The game whose lighting was showing, for the log.
+    let mut showing_was: Option<&'static GameInfo> = None;
     let mut cfg_mtime = mtime(&config_path);
     let mut fx_mtime = effects_mtime(&effects_dir);
     let mut last_cfg_check = Instant::now();
 
     let mut conn: Option<Connection> = None;
     let mut scene: Option<Scene> = None;
-    let mut bridge = Bridge::new();
+    let mut games = Games::all();
     let mut inputs = Inputs::default();
-    let mut wow = WowState::default();
     let mut warned_waiting = false;
     let mut last_connect_try: Option<Instant> = None;
 
@@ -641,11 +675,9 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
                     scene = Some(Scene {
                         devices: vec![],
                         groups: vec![],
-                        game: None,
-                        game_class: "",
+                        takeovers: vec![],
                         all_static: true,
-                        groups_read_wow: false,
-                        needs_wow: false,
+                        reads: vec![],
                         needs: Needs::default(),
                         key_map: KeyMap::default(),
                         inputs: InputState::default(),
@@ -659,74 +691,47 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
         let mut idle = true;
         let mut fps = cfg.fps;
         if let (Some(c), Some(s)) = (&mut conn, &mut scene) {
-            let mut wow_changed = false;
-            if s.needs_wow {
-                let next = bridge.poll();
-                wow_changed = *next != wow;
-                wow = next.clone();
-                // Every frame, so a rebuilt scene picks the class up again too.
-                if wow.active {
-                    s.use_class(&cfg, &effects_dir, wow.class_name());
+            let mut games_changed = false;
+            for g in games.iter_mut() {
+                if s.reads_game(g.info().id) && g.poll() {
+                    games_changed = true;
+                    g.log_changes();
                 }
-                if wow_changed {
-                    let summary = wow.active.then(|| wow.summary());
-                    let class = wow.active.then(|| wow.class_name().to_string());
-                    control.update(|st| {
-                        st.wow = summary;
-                        st.wow_class = class;
-                    });
-
-                    if s.game.is_some() && wow.active != game_was_on {
-                        game_was_on = wow.active;
-                        if game_was_on {
-                            log!("WoW is in front: WoW lighting on.");
-                        } else {
-                            // Why, so a flaky read shows apart from switching windows.
-                            let why = match bridge.diagnose() {
-                                "reading the addon" => "the addon's strip stopped changing",
-                                other => other,
-                            };
-                            log!("Left WoW ({why}): back to your effect.");
-                        }
+            }
+            // Every frame, so a rebuilt scene picks the variant up again too.
+            s.use_variants(&cfg, &effects_dir, &games);
+            if games_changed {
+                let playing = games
+                    .iter()
+                    .filter(|g| g.active())
+                    .map(|g| GameStatus { id: g.info().id, summary: g.summary(), variant: g.variant() })
+                    .collect();
+                control.update(|st| st.games = playing);
+            }
+            let showing = s.takeover(&games).map(|t| t.game);
+            if showing.map(|g| g.id) != showing_was.map(|g| g.id) {
+                match (showing, showing_was) {
+                    (Some(g), _) => log!("{} is in front: {} lighting on.", g.short_name, g.short_name),
+                    (None, Some(g)) => {
+                        // Why, so a flaky read shows apart from switching windows.
+                        let why = games.get_mut(g.id).map_or_else(String::new, |g| g.why_inactive());
+                        log!("Left {} ({why}): back to your effect.", g.short_name);
                     }
-                    // State changes, so the log shows what the game reports.
-                    let now = wow.active.then_some((wow.in_combat, wow.dead));
-                    if now != wow_flags {
-                        if let Some((combat, dead)) = now {
-                            let was = wow_flags.unwrap_or((false, false));
-                            if combat != was.0 {
-                                log!("WoW: {}", if combat { "in combat." } else { "out of combat." });
-                            }
-                            if dead != was.1 {
-                                log!("WoW: {}", if dead { "dead." } else { "alive." });
-                            }
-                        }
-                        wow_flags = now;
-                    }
-                    // Each new cast, with the kind of spell the addon told.
-                    let casting = (wow.active && (wow.casting || wow.channeling)).then_some(wow.spell);
-                    if casting != wow_casting {
-                        if let Some(style) = casting {
-                            match crate::wow::spell_style_name(style) {
-                                Some(name) => log!("WoW: casting a {name} spell."),
-                                None => log!("WoW: casting a spell without its own look (class color)."),
-                            }
-                        }
-                        wow_casting = casting;
-                    }
+                    (None, None) => {}
                 }
+                showing_was = showing;
             }
             let away = control.locked.load(Ordering::Relaxed) || control.asleep.load(Ordering::Relaxed);
             let off = control.lights_off.load(Ordering::Relaxed) || (away && cfg.off_while_away);
-            let animated = !off && s.animated(&wow);
+            let animated = !off && s.animated(&games);
             let white = control.white_slot(frame_start);
-            if animated || !s.rendered_once || wow_changed || off != was_off || white != white_was {
+            if animated || !s.rendered_once || games_changed || off != was_off || white != white_was {
                 let t = frame_start.duration_since(start).as_secs_f64();
                 let dt = frame_start.duration_since(last_frame).as_secs_f64();
                 if s.needs.any() {
                     s.inputs.clone_from(inputs.update(frame_start));
                 }
-                s.render(t, dt, &wow, if off { 0.0 } else { cfg.brightness });
+                s.render(t, dt, &games, if off { 0.0 } else { cfg.brightness });
             }
             if let Some(d) = white.and_then(|i| s.devices.get_mut(i)) {
                 let [r, g, b] = d.gain.map(|v| to_byte(v, cfg.brightness));
@@ -736,7 +741,7 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
             white_was = white;
             control.publish_colors(&s.devices, frame_start);
             idle = !animated;
-            fps = s.fps(&wow, cfg.fps);
+            fps = s.fps(&games, cfg.fps);
             match s.send(&mut c.client, frame_start) {
                 Ok(_) => control.dark.store(off, Ordering::Relaxed),
                 Err(e) => {
@@ -763,7 +768,13 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wow::{WowGame, WowState};
     use openrgb_sdk::Zone;
+
+    /// WoW showing `state`, as the engine would read it.
+    fn playing(state: WowState) -> Games {
+        Games::of(vec![Box::new(WowGame::showing(state))])
+    }
 
     fn ctrl(index: u32, name: &str, leds: u32) -> Controller {
         Controller {
@@ -812,33 +823,41 @@ mod tests {
         assert_eq!(s.devices.len(), 3, "disabled device is skipped");
         assert_eq!(s.groups.len(), 2, "devices on the default effect share one instance");
         assert!(!s.all_static);
-        s.render(0.0, 0.0, &WowState::default(), 1.0);
+        s.render(0.0, 0.0, &Games::none(), 1.0);
         let fan = s.devices.iter().find(|d| d.name == "Fan Hub").unwrap();
         assert_eq!(fan.colors[0], Color::new(255, 60, 0));
     }
 
     #[test]
     fn wow_takes_over_while_playing_and_hands_back() {
-        let cfg: Config = toml::from_str("[effect]\nname = \"static\"").unwrap();
+        let cfg: Config = toml::from_str("[effect]
+name = \"static\"").unwrap();
         let mut s = build_scene(&cfg, &[ctrl(0, "Fan Hub", 4)], Path::new("none")).unwrap();
-        assert!(s.game.is_some() && s.needs_wow);
+        assert!(s.takeovers.len() == 1 && s.reads_game("wow"));
 
-        let idle = WowState::default();
+        let idle = playing(WowState::default());
         assert!(!s.animated(&idle), "a static effect stays idle while not playing");
         s.render(0.0, 0.0, &idle, 1.0);
         assert_eq!(s.devices[0].colors[0], Color::new(255, 60, 0));
 
-        let playing = WowState { active: true, class_id: 9, ..WowState::default() };
-        assert!(s.animated(&playing));
-        s.render(0.0, 0.0, &playing, 1.0);
+        let wow = playing(WowState { active: true, class_id: 9, ..WowState::default() });
+        assert!(s.animated(&wow));
+        s.render(0.0, 0.0, &wow, 1.0);
         assert_ne!(s.devices[0].colors[0], Color::new(255, 60, 0), "WoW colors while playing");
 
         s.render(0.0, 0.0, &idle, 1.0);
         assert_eq!(s.devices[0].colors[0], Color::new(255, 60, 0), "back to the picked effect");
 
-        let off: Config = toml::from_str("[effect]\nname = \"static\"\n[wow]\ntakeover = false").unwrap();
-        let s = build_scene(&off, &[ctrl(0, "Fan Hub", 4)], Path::new("none")).unwrap();
-        assert!(s.game.is_none() && !s.needs_wow, "no takeover, no screen reading");
+        // Old configs say [wow]; new ones [games.wow].
+        for off in ["[wow]
+takeover = false", "[games.wow]
+takeover = false"] {
+            let off: Config = toml::from_str(&format!("[effect]
+name = \"static\"
+{off}")).unwrap();
+            let s = build_scene(&off, &[ctrl(0, "Fan Hub", 4)], Path::new("none")).unwrap();
+            assert!(s.takeovers.is_empty() && !s.reads_game("wow"), "no takeover, no screen reading");
+        }
     }
 
     /// From a captured WoW strip through the decoder to the colors on a fan:
@@ -860,7 +879,7 @@ name = \"static\"").unwrap();
             let raw = dec(&strip_at(1.0, flags, counter, ev, health, 255)).expect("strip decodes");
             let state = tracker.update(Some(raw), start + Duration::from_secs_f64(t)).clone();
             assert!(state.active);
-            s.render(t, 0.05, &state, 1.0);
+            s.render(t, 0.05, &playing(state), 1.0);
             let c = s.devices[0].colors[0];
             (c.r as i32, c.g as i32, c.b as i32)
         };
@@ -928,7 +947,7 @@ name = \"static\"").unwrap();
         let mut feed = |s: &mut Scene, counter: u8, ev: (u8, u8), cast: usize, t: f64| {
             let raw = dec(&strip_full(1.0, 0b100, counter, ev, 90, 255, Some(cast), (0, 0))).unwrap();
             let state = tracker.update(Some(raw), start + Duration::from_secs_f64(t)).clone();
-            s.render(t, 0.05, &state, 1.0);
+            s.render(t, 0.05, &playing(state), 1.0);
             s.devices.iter().map(|d| {
                 let c = d.colors[0];
                 (c.r as i32, c.g as i32, c.b as i32)
@@ -967,7 +986,7 @@ name = \"static\"").unwrap();
             counter = counter.wrapping_add(1);
             let raw = dec(&strip_full(1.0, flags, counter, ev, 90, 64, Some(cast), spells)).unwrap();
             let state = tracker.update(Some(raw), start + Duration::from_secs_f64(t)).clone();
-            s.render(t, 0.05, &state, 1.0);
+            s.render(t, 0.05, &playing(state), 1.0);
             s.devices.iter().map(|d| {
                 let c = d.colors[0];
                 (c.r as i32, c.g as i32, c.b as i32)
@@ -1018,7 +1037,7 @@ name = \"static\"").unwrap();
             counter = counter.wrapping_add(1);
             let raw = dec(&strip_at(1.0, 0, counter, ev, 90, 255)).unwrap();
             let state = tracker.update(Some(raw), start + Duration::from_secs_f64(t)).clone();
-            s.render(t, 0.05, &state, 1.0);
+            s.render(t, 0.05, &playing(state), 1.0);
             s.devices.iter().flat_map(|d| d.colors.clone()).collect::<Vec<_>>()
         };
         frame(&mut s, (0, 0), 0.0);
@@ -1058,7 +1077,7 @@ name = \"static\"").unwrap();
         let mut s = build_scene(&cfg, &[kb], Path::new("none")).unwrap();
         // A mage at full health and half mana.
         let state = WowState { active: true, class_id: 8, health: 1.0, power: 0.5, ..WowState::default() };
-        s.render(0.0, 0.05, &state, 1.0);
+        s.render(0.0, 0.05, &playing(state), 1.0);
         let c = &s.devices[0].colors;
         let at = |row: u32, col: u32| c[(row * w + col) as usize];
         let top = at(0, 20);
@@ -1085,16 +1104,16 @@ ambient = 0.2",
         fan.device_type = 4;
         let mut s = build_scene(&cfg, &[fan], Path::new("none")).unwrap();
         let glow = |s: &mut Scene, class_id: u8| {
-            let state = WowState { active: true, class_id, health: 1.0, ..WowState::default() };
-            s.use_class(&cfg, Path::new("none"), state.class_name());
-            s.render(0.0, 0.05, &state, 1.0);
+            let games = playing(WowState { active: true, class_id, health: 1.0, ..WowState::default() });
+            s.use_variants(&cfg, Path::new("none"), &games);
+            s.render(0.0, 0.05, &games, 1.0);
             let c = s.devices[0].colors[0];
             c.r as u32 + c.g as u32 + c.b as u32
         };
         let mage = glow(&mut s, 8);
         let warlock = glow(&mut s, 9);
         assert!(warlock * 2 < mage, "warlock dimmer ({warlock}) than mage ({mage})");
-        assert_eq!(s.game_class, "warlock");
+        assert_eq!(s.takeovers[0].variant, "warlock");
     }
 
     #[test]

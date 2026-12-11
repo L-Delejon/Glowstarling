@@ -1,6 +1,7 @@
-//! The settings page: a tiny web server on 127.0.0.1 that the tray app opens in
-//! your browser. It only runs while the tray app does, and only answers requests
-//! that carry its random token, so other web pages can't change your settings.
+//! The settings page: a tiny web server on 127.0.0.1 that the tray app shows in
+//! its settings window (or the browser, without WebView2). It only runs while the
+//! tray app does, and only answers requests that carry its random token, so other
+//! web pages can't change your settings.
 
 use crate::config::{self, Config};
 use crate::config_edit::{self, DeviceEdit};
@@ -178,17 +179,19 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
             config_edit::set_brightness(path, v as f32)?;
             Ok(json!({}))
         }
-        ("POST", "/api/wow") => {
+        ("POST", "/api/game") => {
             let b = body()?;
-            config_edit::set_wow(path, b["enabled"].as_bool(), b["takeover"].as_bool())?;
+            let id = b["id"].as_str().context("no game")?;
+            config_edit::set_game(path, id, b["enabled"].as_bool(), b["takeover"].as_bool())?;
             Ok(json!({}))
         }
-        ("POST", "/api/wow_params") => {
+        ("POST", "/api/game_params") => {
             let b = body()?;
-            let class = b["class"].as_str().filter(|c| !c.is_empty());
+            let id = b["id"].as_str().context("no game")?;
+            let variant = b["variant"].as_str().filter(|v| !v.is_empty());
             let params: toml::Table =
-                serde_json::from_value(b["params"].clone()).context("reading the WoW settings")?;
-            config_edit::set_wow_params(path, class, &params)?;
+                serde_json::from_value(b["params"].clone()).context("reading the game's settings")?;
+            config_edit::set_game_params(path, id, variant, &params)?;
             Ok(json!({}))
         }
         ("POST", "/api/devices") => {
@@ -311,20 +314,34 @@ fn state(ctx: &Context_) -> Result<Value> {
         })
         .collect();
     let status = ctx.control.status();
+    // Every game, with its settings and what it is doing now.
+    let games: Vec<Value> = crate::games::ALL
+        .iter()
+        .map(|g| {
+            let gc = cfg.game(g.id);
+            let playing = status.games.iter().find(|s| s.id == g.id);
+            json!({
+                "id": g.id,
+                "name": g.name,
+                "needs": g.needs,
+                "effect": g.effect,
+                "variants": g.variants.as_ref().map(|v| json!({ "label": v.label, "plural": v.plural, "list": v.list })),
+                "enabled": gc.enabled,
+                "takeover": gc.takeover,
+                "params": gc.params,
+                "own": gc.own(g),
+                "status": playing.map(|p| &p.summary),
+                "variant": playing.and_then(|p| p.variant),
+            })
+        })
+        .collect();
     Ok(json!({
         "effect": { "name": cfg.effect.name, "params": cfg.effect.params },
         "brightness": cfg.brightness,
         "profiles": cfg.profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
         "profile": cfg.profile().map(|p| p.name.clone()),
         "fps": cfg.fps,
-        "wow": {
-            "enabled": cfg.wow.enabled,
-            "takeover": cfg.wow.takeover,
-            "status": status.wow,
-            "class": status.wow_class,
-            "params": cfg.wow.params,
-            "classes": cfg.wow.classes,
-        },
+        "games": games,
         "lights_on": !ctx.control.lights_off.load(std::sync::atomic::Ordering::Relaxed),
         "connected": status.connected,
         "problem": status.problem,

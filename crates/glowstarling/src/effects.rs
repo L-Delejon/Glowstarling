@@ -23,7 +23,7 @@
 
 use crate::inputs::{InputState, Needs};
 use crate::layout::LedPos;
-use crate::wow::WowState;
+use crate::games::{self, Games};
 use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use std::cell::{Cell, RefCell};
@@ -107,7 +107,8 @@ pub struct Effect {
     lua: Lua,
     frame: Option<Function>,
     pixel: Function,
-    wow: Table,
+    /// One Lua table per game (`wow`), and whether the effect reads it.
+    games: Vec<(&'static str, Table, bool)>,
     audio: Table,
     keys: Table,
     /// The screen colors `screen.color` reads.
@@ -148,8 +149,12 @@ impl Effect {
         .map_err(lua_err)?;
 
         lua.load(PRELUDE).set_name("prelude").exec().map_err(|e| anyhow!("{}: {e}", ctx("prelude")))?;
-        let wow = lua.create_table().map_err(lua_err)?;
-        lua.globals().set("wow", &wow).map_err(lua_err)?;
+        let mut game_tables = Vec::with_capacity(games::ALL.len());
+        for g in games::ALL {
+            let t = lua.create_table().map_err(lua_err)?;
+            lua.globals().set(g.lua_name, &t).map_err(lua_err)?;
+            game_tables.push((g.id, t, src.code.contains(&format!("{}.", g.lua_name))));
+        }
         let screen = Rc::new(RefCell::new(InputState::default()));
         let screen_table = lua.create_table().map_err(lua_err)?;
         let grid = screen.clone();
@@ -226,7 +231,7 @@ impl Effect {
             lua,
             frame,
             pixel,
-            wow,
+            games: game_tables,
             audio,
             keys,
             screen,
@@ -243,14 +248,23 @@ impl Effect {
 
     /// Runs once per frame, before any `pixel` calls. The frame's time limit
     /// covers those calls too.
-    pub fn begin_frame(&self, t: f64, dt: f64, wow: &WowState, inputs: &InputState) -> Result<()> {
+    pub fn begin_frame(&self, t: f64, dt: f64, games: &Games, inputs: &InputState) -> Result<()> {
         self.deadline.set(Instant::now() + TIME_LIMIT);
-        self.update_wow(wow).map_err(lua_err)?;
+        for (id, table, reads) in &self.games {
+            if let (true, Some(g)) = (*reads, games.get(id)) {
+                g.write_lua(table).map_err(lua_err)?;
+            }
+        }
         self.update_inputs(inputs).map_err(lua_err)?;
         if let Some(f) = &self.frame {
             f.call::<()>((t, dt)).map_err(|e| anyhow!("effect {:?} frame(): {e}", self.id))?;
         }
         Ok(())
+    }
+
+    /// Ids of the games this effect reads (`wow.health`...).
+    pub fn reads_games(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.games.iter().filter(|g| g.2).map(|g| g.0)
     }
 
     pub fn set_device_type(&self, type_name: &str) -> Result<()> {
@@ -290,51 +304,6 @@ impl Effect {
                 hits.raw_set(i + 1, t)?;
             }
             self.keys.set("hits", hits)?;
-        }
-        Ok(())
-    }
-
-    fn update_wow(&self, s: &WowState) -> mlua::Result<()> {
-        let w = &self.wow;
-        w.set("active", s.active)?;
-        w.set("health", s.health)?;
-        w.set("power", s.power)?;
-        w.set("target_health", s.target_health)?;
-        w.set("in_combat", s.in_combat)?;
-        w.set("dead", s.dead)?;
-        w.set("casting", s.casting)?;
-        w.set("channeling", s.channeling)?;
-        w.set("has_target", s.has_target)?;
-        w.set("target_hostile", s.target_hostile)?;
-        w.set("resting", s.resting)?;
-        w.set("mounted", s.mounted)?;
-        w.set("class", s.class_name())?;
-        let [r, g, b] = s.class_color();
-        w.set("class_r", r)?;
-        w.set("class_g", g)?;
-        w.set("class_b", b)?;
-        w.set("cast", s.cast)?;
-        // Cast color: the class color; `spell` below tells the kind of spell.
-        let [r, g, b] = s.class_color();
-        w.set("cast_r", r)?;
-        w.set("cast_g", g)?;
-        w.set("cast_b", b)?;
-        w.set("cast_age", s.cast_flash)?;
-        w.set("spell", crate::wow::spell_style_name(s.spell))?;
-        w.set("landed", crate::wow::spell_style_name(s.landed))?;
-        let [r, g, b] = s.power_color();
-        w.set("power_r", r)?;
-        w.set("power_g", g)?;
-        w.set("power_b", b)?;
-        match s.event {
-            Some((ev, age)) => {
-                w.set("event", ev.name())?;
-                w.set("event_age", age)?;
-            }
-            None => {
-                w.set("event", Value::Nil)?;
-                w.set("event_age", Value::Nil)?;
-            }
         }
         Ok(())
     }
@@ -441,7 +410,7 @@ mod tests {
         let err = Effect::load(&src("while true do end"), &toml::Table::new()).err().unwrap();
         assert!(format!("{err:#}").contains("took longer"), "{err:#}");
         let fx = Effect::load(&src("function pixel() while true do end end"), &toml::Table::new()).unwrap();
-        fx.begin_frame(0.0, 0.0, &WowState::default(), &Default::default()).unwrap();
+        fx.begin_frame(0.0, 0.0, &Games::none(), &Default::default()).unwrap();
         let p = LedPos::default();
         assert!(fx.pixel(p).is_err());
     }
@@ -461,12 +430,14 @@ mod tests {
 
     #[test]
     fn every_builtin_effect_loads_and_renders() {
+        use crate::wow::{WowGame, WowState};
         let dir = Path::new("does-not-exist");
         for src in available(dir) {
             let fx = Effect::load(&src, &toml::Table::new()).unwrap();
             for active in [false, true] {
                 let wow = WowState { active, health: 0.2, ..WowState::default() };
-                fx.begin_frame(1.5, 0.033, &wow, &Default::default()).unwrap();
+                let games = Games::of(vec![Box::new(WowGame::showing(wow))]);
+                fx.begin_frame(1.5, 0.033, &games, &Default::default()).unwrap();
                 for dt in ["keyboard", "led strip"] {
                     fx.set_device_type(dt).unwrap();
                     for i in 0..10 {
@@ -484,7 +455,7 @@ mod tests {
         use crate::inputs::{GRID_H, GRID_W, Hit, InputState};
         let load = |id: &str| Effect::load(&find(Path::new("none"), id).unwrap(), &toml::Table::new()).unwrap();
         let at = |x: f32, y: f32| LedPos { x, y, lx: 0.5, ly: 0.5, ..Default::default() };
-        let calm = WowState::default();
+        let calm = Games::none();
 
         let screen = load("screen_ambience");
         assert!(screen.needs.screen && !screen.needs.audio);
@@ -520,7 +491,7 @@ mod tests {
         params.insert("color".into(), toml::Value::String("#00ff00".into()));
         let fx = Effect::load(&src, &params).unwrap();
         assert!(fx.is_static);
-        fx.begin_frame(0.0, 0.0, &WowState::default(), &Default::default()).unwrap();
+        fx.begin_frame(0.0, 0.0, &Games::none(), &Default::default()).unwrap();
         let [r, g, b] = fx.pixel(pos(0.5)).unwrap();
         assert!(r < 0.01 && g > 0.99 && b < 0.01);
     }
