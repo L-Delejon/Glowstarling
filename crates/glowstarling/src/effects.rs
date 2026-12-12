@@ -66,6 +66,11 @@ pub struct EffectSource {
     pub builtin: bool,
 }
 
+/// Whether `id` names a built-in effect (one a user effect may replace).
+pub fn is_builtin(id: &str) -> bool {
+    BUILTIN.iter().any(|(b, _)| *b == id)
+}
+
 /// Built-in effects followed by user effects from `dir`; a user effect with the
 /// same id replaces the built-in one.
 pub fn available(dir: &Path) -> Vec<EffectSource> {

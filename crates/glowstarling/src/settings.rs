@@ -245,6 +245,11 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
             let _ = std::fs::remove_file(ctx.effects_dir.join(format!("{GENERATED}.lua")));
             Ok(json!({ "id": id }))
         }
+        ("POST", "/api/delete_effect") => {
+            let id = body()?["id"].as_str().context("no effect")?.to_string();
+            delete_effect(ctx, &id)?;
+            Ok(json!({}))
+        }
         ("POST", "/api/lights") => {
             let off = !body()?["on"].as_bool().unwrap_or(true);
             ctx.control.lights_off.store(off, std::sync::atomic::Ordering::Relaxed);
@@ -266,6 +271,49 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
         }
         _ => bail!("unknown request {} {}", req.method, req.path),
     }
+}
+
+/// Deletes one of your own effects from the effects folder. If it is showing now,
+/// the default effect takes its place; if a device or another profile uses it,
+/// nothing is deleted, so the lights never end up on an effect that's gone. An
+/// effect that replaces a built-in one is always deleted: the built-in comes back.
+fn delete_effect(ctx: &Context_, id: &str) -> Result<()> {
+    // Only a file that is in the folder now, so `id` can't point anywhere else.
+    let file = std::fs::read_dir(&ctx.effects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lua"))
+                && p.file_stem().and_then(|s| s.to_str()) == Some(id)
+        })
+        .with_context(|| format!("{id:?} isn't one of your effects"))?;
+    if !effects::is_builtin(id) {
+        let path = &ctx.config_path;
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let raw: Config = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+        let uses = |e: &Option<config::EffectRef>| e.as_ref().is_some_and(|e| e.name == id);
+        let mut users: Vec<String> = Vec::new();
+        for d in raw.devices.iter().filter(|d| uses(&d.effect)) {
+            users.push(format!("the device \"{}\"", d.name_match));
+        }
+        for p in raw.profiles.iter().filter(|p| p.name != raw.active_profile && uses(&p.effect)) {
+            users.push(format!("the profile \"{}\"", p.name));
+        }
+        if raw.profile().is_some() && raw.effect.name == id {
+            users.push("your settings without a profile".into());
+        }
+        if !users.is_empty() {
+            bail!("{} still uses this effect; pick another effect there first", users.join(", "));
+        }
+        if Config::load(path)?.effect.name == id {
+            config_edit::set_effect(path, &Config::default().effect.name)?;
+        }
+    }
+    std::fs::remove_file(&file).with_context(|| format!("deleting {}", file.display()))?;
+    log!("Deleted the effect {}.", file.display());
+    Ok(())
 }
 
 /// The id (file name) of the generator's latest, not yet kept, effect.
@@ -309,8 +357,10 @@ fn state(ctx: &Context_) -> Result<Value> {
     let effects: Vec<Value> = effects::available(&ctx.effects_dir)
         .into_iter()
         .map(|src| match effects::Effect::load(&src, &toml::Table::new()) {
-            Ok(fx) => json!({ "id": src.id, "name": fx.name, "builtin": src.builtin, "params": fx.defaults }),
-            Err(e) => json!({ "id": src.id, "name": src.id, "builtin": src.builtin, "error": format!("{e:#}") }),
+            Ok(fx) => json!({ "id": src.id, "name": fx.name, "builtin": src.builtin,
+                "replaces_builtin": !src.builtin && effects::is_builtin(&src.id), "params": fx.defaults }),
+            Err(e) => json!({ "id": src.id, "name": src.id, "builtin": src.builtin,
+                "replaces_builtin": !src.builtin && effects::is_builtin(&src.id), "error": format!("{e:#}") }),
         })
         .collect();
     let status = ctx.control.status();
@@ -363,5 +413,44 @@ mod tests {
         // Built-in names are taken, so a kept effect never hides one.
         assert_eq!(free_effect_id(std::path::Path::new("none"), "fire"), "fire_2");
         assert_eq!(free_effect_id(std::path::Path::new("none"), "generated"), "generated_2");
+    }
+
+    #[test]
+    fn deleting_effects() {
+        let dir = std::env::temp_dir().join(format!("glowstarling-delete-{}", std::process::id()));
+        let fx = dir.join("effects");
+        std::fs::create_dir_all(&fx).unwrap();
+        let config_path = dir.join("config.toml");
+        let ctx = Context_ {
+            control: Default::default(),
+            config_path: config_path.clone(),
+            effects_dir: fx.clone(),
+            port: 0,
+            token: String::new(),
+        };
+        for id in ["mine", "used", "fire"] {
+            std::fs::write(fx.join(format!("{id}.lua")), "").unwrap();
+        }
+        std::fs::write(
+            &config_path,
+            "[effect]\nname = \"mine\"\n\n[[device]]\nmatch = \"Mouse\"\n[device.effect]\nname = \"used\"\n",
+        )
+        .unwrap();
+
+        // Only files in the folder, never a path elsewhere or a built-in.
+        assert!(delete_effect(&ctx, "../config").is_err());
+        assert!(delete_effect(&ctx, "breathing").is_err());
+        // Used by a device: kept.
+        let err = delete_effect(&ctx, "used").unwrap_err().to_string();
+        assert!(err.contains("Mouse"), "{err}");
+        assert!(fx.join("used.lua").exists());
+        // Showing now: deleted, and the default takes its place.
+        delete_effect(&ctx, "mine").unwrap();
+        assert!(!fx.join("mine.lua").exists());
+        assert_eq!(Config::load(&config_path).unwrap().effect.name, Config::default().effect.name);
+        // Your own fire: deleted, the built-in comes back.
+        delete_effect(&ctx, "fire").unwrap();
+        assert!(!fx.join("fire.lua").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

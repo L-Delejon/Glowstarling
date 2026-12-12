@@ -131,6 +131,13 @@
   .fx.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
   .fx.broken .cover { filter: grayscale(1) brightness(.5); }
   .fx.broken span { color: var(--bad); }
+  .fxwrap { position: relative; display: flex; }
+  .fxwrap > .fx { flex: 1; min-width: 0; }
+  .fxdel { position: absolute; right: 12px; top: 12px; width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 6px;
+           background: rgba(0,0,0,.6); border-color: transparent; opacity: 0; transition: opacity .12s; }
+  .fxdel svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+  .fxwrap:hover .fxdel, .fxdel:focus-visible { opacity: 1; }
+  .fxdel:hover { background: var(--bad); color: #fff; }
   #paramsCard .top { display: flex; align-items: center; gap: 14px; }
   #paramsCard .cover { width: 56px; height: 56px; border-radius: 8px; flex: none; }
   #paramsCard h2 { margin: 0; font-size: 20px; }
@@ -520,7 +527,18 @@ function renderEffectGrid(force) {
       : e.id === "generated" ? "Generated, not kept" : "Yours";
     b.append(cover, name, tag);
     b.onclick = () => { if (!on) pickEffect(e.id); };
-    return b;
+    if (e.builtin) return b;
+    // Your own effects can be deleted; a button beside the card, not inside it.
+    const wrap = document.createElement("div");
+    wrap.className = "fxwrap";
+    const del = document.createElement("button");
+    del.className = "fxdel";
+    del.title = "Delete " + e.name;
+    del.setAttribute("aria-label", del.title);
+    del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+    del.onclick = () => deleteEffect(e);
+    wrap.append(b, del);
+    return wrap;
   }));
   if (!shown.length) {
     const p = document.createElement("p");
@@ -528,6 +546,14 @@ function renderEffectGrid(force) {
     p.textContent = fxFilter === "mine" && !q ? "No effects of your own yet. Make one on Create an effect." : "No effects match.";
     $("effectGrid").append(p);
   }
+}
+
+function deleteEffect(e) {
+  const what = e.replaces_builtin ? `Delete your "${e.name}"? The built-in one comes back.`
+    : `Delete "${e.name}"? Its file is removed from your effects folder.` +
+      (e.id === state.effect.name ? " The lights switch to Rainbow Wave." : "");
+  if (!confirm(what)) return;
+  api("/api/delete_effect", { id: e.id }).then(() => { showError(null); refresh(); }).catch(showError);
 }
 
 const isColor = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
