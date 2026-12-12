@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "glowstarling"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "glowstarling-setup"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "glowstarling",
@@ -943,7 +943,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openrgb-sdk"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "option-ext"
