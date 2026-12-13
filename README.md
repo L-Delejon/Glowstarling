@@ -34,9 +34,11 @@ Windows 11, and only runs while the window is open: close it and it's gone.
    **Settings > Apps > Installed apps**.
 
    **Updates:** once a day Glowstarling asks GitHub whether a new version is out.
-   If one is, it tells you, and **Update to Glowstarling X** (the notification, or
-   the tray menu) downloads and installs it, then restarts. Your settings and
-   effects stay. Nothing is downloaded until you click. The download must be
+   If one is, it downloads and installs it right away, then restarts (the lights
+   pause for a few seconds) and tells you. Your settings and effects stay. To be
+   asked first, untick **Install updates automatically** in the tray menu; then
+   **Update to Glowstarling X** (the notification, or the tray menu) installs it
+   when you click. The download must be
    exactly the file listed on this project's GitHub release (same name, size and
    SHA-256 checksum) or it is refused. You can also run a newer setup yourself.
 
@@ -108,6 +110,7 @@ More settings, all optional:
 start_openrgb = true       # start OpenRGB (as administrator) if it isn't running
 off_while_away = true      # lights off while the PC is locked or asleep
 check_for_updates = true   # ask GitHub once a day whether a new version is out
+auto_update = true         # and install it right away (false: the tray menu asks)
 
 active_profile = "Work"    # profiles: an effect and brightness under a name,
 [[profile]]                # picked from the tray menu or the settings page

@@ -23,6 +23,9 @@ pub struct Config {
     pub off_while_away: bool,
     /// Ask GitHub once a day whether a newer Glowstarling is out (tray app only).
     pub check_for_updates: bool,
+    /// Install a newer Glowstarling as soon as it is found, without asking
+    /// (tray app only; needs `check_for_updates`).
+    pub auto_update: bool,
     /// Effect used by every device that does not pick its own.
     pub effect: EffectRef,
     /// Per-device placement on the canvas and effect overrides.
@@ -59,6 +62,7 @@ impl Default for Config {
             brightness: 1.0,
             off_while_away: true,
             check_for_updates: true,
+            auto_update: true,
             effect: EffectRef { name: "rainbow_wave".into(), params: toml::Table::new() },
             devices: Vec::new(),
             games: BTreeMap::new(),
@@ -245,9 +249,14 @@ brightness = 1.0
 # Turn the lights off while the PC is locked or asleep.
 off_while_away = true
 
-# Ask GitHub once a day whether a newer Glowstarling is out (only the version
-# number is compared; nothing is downloaded).
+# Ask GitHub once a day whether a newer Glowstarling is out.
 check_for_updates = true
+
+# Install a newer Glowstarling as soon as it is found: its setup is downloaded
+# from the project's GitHub releases, checked against GitHub's checksum, and
+# installed; the lights pause for a few seconds while it restarts. Set to false
+# to be asked first (the tray menu then offers the update).
+auto_update = true
 
 # Profiles: named sets of effect and brightness, picked from the tray menu or the
 # settings page (which can also save the current look as one). While a profile is

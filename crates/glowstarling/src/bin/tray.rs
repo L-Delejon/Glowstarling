@@ -53,6 +53,7 @@ mod tray {
     const ID_START_OPENRGB: usize = 10;
     const ID_UPDATE: usize = 11;
     const ID_CHECK_UPDATES: usize = 12;
+    const ID_AUTO_UPDATE: usize = 13;
     /// Windows' message when the notification balloon is clicked.
     const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
     const ID_EFFECT: usize = 100;
@@ -90,6 +91,8 @@ mod tray {
         update: Arc<std::sync::Mutex<Option<glowstarling::update::Update>>>,
         /// The version the balloon was last shown for.
         update_shown: Option<String>,
+        /// The version an automatic update was last considered for.
+        auto_tried: Option<String>,
         /// An update is being downloaded or installed.
         updating: Arc<std::sync::atomic::AtomicBool>,
         /// A notification to show (title, text), from the updater.
@@ -201,6 +204,7 @@ mod tray {
                     waiting_for_openrgb: 0,
                     update: start_update_checks(config::default_config_path()),
                     update_shown: None,
+                    auto_tried: None,
                     updating: Arc::default(),
                     update_note: Arc::new(std::sync::Mutex::new(just_updated.then(|| {
                         (
@@ -372,8 +376,11 @@ mod tray {
         found
     }
 
-    /// Shows the updater's notifications, and one per new version.
+    /// Installs a newly found version when `auto_update` is on; otherwise, or if
+    /// that can't be done, shows one notification per new version. Also shows the
+    /// updater's own notifications.
     fn announce_update(app: &mut App) {
+        auto_update(app);
         if !app.icon_added {
             return;
         }
@@ -392,6 +399,23 @@ mod tray {
             "Click here to see what's new and download the setup."
         };
         balloon(app, &format!("Glowstarling {} is out", u.version), text);
+    }
+
+    /// Starts installing a newly found version, once per version, if this copy
+    /// can update itself and `auto_update` is on.
+    fn auto_update(app: &mut App) {
+        let Some(u) = app.update.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        if app.auto_tried.as_deref() == Some(&u.version) {
+            return;
+        }
+        app.auto_tried = Some(u.version.clone());
+        if !can_update_itself(&u) || !Config::load(&app.config_path).map(|c| c.auto_update).unwrap_or(true) {
+            return;
+        }
+        log!("Installing Glowstarling {} automatically.", u.version);
+        // Its progress, or why it failed, is what's shown, not "is out".
+        app.update_shown = Some(u.version.clone());
+        start_update(app, u);
     }
 
     fn balloon(app: &App, title: &str, text: &str) {
@@ -636,6 +660,8 @@ mod tray {
                     append(menu, MF_SEPARATOR, 0, "");
                 }
                 append(menu, MF_STRING | checked(cfg.check_for_updates), ID_CHECK_UPDATES, "Check for updates");
+                let grayed = if cfg.check_for_updates { 0 } else { MF_GRAYED };
+                append(menu, MF_STRING | grayed | checked(cfg.auto_update), ID_AUTO_UPDATE, "Install updates automatically");
                 append(menu, MF_SEPARATOR, 0, "");
                 append(menu, MF_STRING, ID_QUIT, "Quit Glowstarling");
 
@@ -725,6 +751,10 @@ mod tray {
             ID_CHECK_UPDATES => {
                 let on = Config::load(&config_path).map(|c| c.check_for_updates).unwrap_or(true);
                 config_edit::set_flag(&config_path, "check_for_updates", !on)
+            }
+            ID_AUTO_UPDATE => {
+                let on = Config::load(&config_path).map(|c| c.auto_update).unwrap_or(true);
+                config_edit::set_flag(&config_path, "auto_update", !on)
             }
             ID_START_OPENRGB => {
                 let on = Config::load(&config_path).map(|c| c.start_openrgb).unwrap_or(true);
