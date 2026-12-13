@@ -146,6 +146,7 @@ Built in:
 | `starry_night`, `digital_rain` | twinkling stars, falling streaks of code |
 | `fire`, `aurora`, `lightning` | flames rising from the bottom, northern lights, a thunderstorm |
 | `super_saiyan` | a golden power-up aura streaming upward, surging, crackling with electricity |
+| `shadow_rise` | dark violet smoke and glowing eyes; the shadows gather, then rise in a burst of purple flame |
 | `police` | red and blue emergency lights |
 | `screen_ambience` | each device takes the colors of the part of the screen it sits under |
 | `audio_visualizer` | an equalizer that moves with whatever your PC is playing |

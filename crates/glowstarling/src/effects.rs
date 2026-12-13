@@ -54,6 +54,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("marquee", include_str!("../effects/marquee.lua")),
     ("lightning", include_str!("../effects/lightning.lua")),
     ("super_saiyan", include_str!("../effects/super_saiyan.lua")),
+    ("shadow_rise", include_str!("../effects/shadow_rise.lua")),
     ("aurora", include_str!("../effects/aurora.lua")),
     ("police", include_str!("../effects/police.lua")),
     ("spiral", include_str!("../effects/spiral.lua")),
