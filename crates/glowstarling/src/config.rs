@@ -26,6 +26,9 @@ pub struct Config {
     /// Install a newer Glowstarling as soon as it is found, without asking
     /// (tray app only; needs `check_for_updates`).
     pub auto_update: bool,
+    /// Show the song playing, or else the effect name, on a keyboard's screen
+    /// through SteelSeries GG (tray app only).
+    pub keyboard_screen: bool,
     /// Effect used by every device that does not pick its own.
     pub effect: EffectRef,
     /// Per-device placement on the canvas and effect overrides.
@@ -63,6 +66,7 @@ impl Default for Config {
             off_while_away: true,
             check_for_updates: true,
             auto_update: true,
+            keyboard_screen: true,
             effect: EffectRef { name: "rainbow_wave".into(), params: toml::Table::new() },
             devices: Vec::new(),
             games: BTreeMap::new(),
@@ -257,6 +261,10 @@ check_for_updates = true
 # installed; the lights pause for a few seconds while it restarts. Set to false
 # to be asked first (the tray menu then offers the update).
 auto_update = true
+
+# Show the song playing (title and artist), or else the effect name, on the
+# screen of a SteelSeries keyboard like the Apex Pro. Needs SteelSeries GG running.
+keyboard_screen = true
 
 # Profiles: named sets of effect and brightness, picked from the tray menu or the
 # settings page (which can also save the current look as one). While a profile is

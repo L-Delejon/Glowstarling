@@ -449,6 +449,7 @@ dependencies = [
  "serde_json",
  "toml",
  "toml_edit",
+ "windows",
  "windows-sys 0.101.0",
  "wry",
 ]

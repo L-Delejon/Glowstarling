@@ -54,6 +54,12 @@ into place; and there are pages for creating effects, devices and World of Warcr
 Press **Ctrl+K** anywhere to jump to an effect, profile or page. Right-click the icon for a quick menu: effect, brightness, lights off,
 start with Windows, the settings file and the log (`%APPDATA%\Glowstarling\glowstarling.log`).
 
+**Keyboard screen:** on a SteelSeries keyboard with a screen (Apex Pro, Apex 7),
+Glowstarling shows the song playing (title and artist, from Spotify, a browser or any
+app in Windows' media controls), or else the effect name. Long text scrolls. It goes
+through SteelSeries GG, which must be running. Turn it off with **Song or effect on
+keyboard screen** in the tray menu (`keyboard_screen` in the settings file).
+
 The settings window talks to the tray app over 127.0.0.1 only, with a random key, so
 web pages can't change your settings. Without WebView2, the settings open in your
 browser instead.

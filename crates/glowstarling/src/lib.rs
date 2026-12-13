@@ -12,6 +12,7 @@ pub mod games;
 pub mod generator;
 pub mod inputs;
 pub mod install;
+pub mod keyboard_screen;
 pub mod layout;
 pub mod settings;
 pub mod system;

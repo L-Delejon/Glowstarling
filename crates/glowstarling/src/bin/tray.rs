@@ -54,6 +54,7 @@ mod tray {
     const ID_UPDATE: usize = 11;
     const ID_CHECK_UPDATES: usize = 12;
     const ID_AUTO_UPDATE: usize = 13;
+    const ID_KEYBOARD_SCREEN: usize = 14;
     /// Windows' message when the notification balloon is clicked.
     const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
     const ID_EFFECT: usize = 100;
@@ -152,6 +153,12 @@ mod tray {
                 })
                 .ok()
         };
+        {
+            let (control, config_path) = (control.clone(), config_path.clone());
+            let _ = std::thread::Builder::new()
+                .name("keyboard screen".into())
+                .spawn(move || glowstarling::keyboard_screen::run(control, config_path));
+        }
 
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
@@ -639,6 +646,7 @@ mod tray {
                 let autostart = system::autostart_command().is_some_and(|c| c.to_lowercase().contains("glowstarling-tray"));
                 append(menu, MF_STRING | checked(autostart), ID_AUTOSTART, "Start with Windows");
                 append(menu, MF_STRING | checked(cfg.start_openrgb), ID_START_OPENRGB, "Start OpenRGB when needed");
+                append(menu, MF_STRING | checked(cfg.keyboard_screen), ID_KEYBOARD_SCREEN, "Song or effect on keyboard screen");
                 append(menu, MF_STRING, ID_CONFIG, "Edit settings file");
                 append(menu, MF_STRING, ID_EFFECTS_DIR, "Open my effects folder");
                 append(menu, MF_STRING, ID_LOG, "Open log");
@@ -755,6 +763,10 @@ mod tray {
             ID_AUTO_UPDATE => {
                 let on = Config::load(&config_path).map(|c| c.auto_update).unwrap_or(true);
                 config_edit::set_flag(&config_path, "auto_update", !on)
+            }
+            ID_KEYBOARD_SCREEN => {
+                let on = Config::load(&config_path).map(|c| c.keyboard_screen).unwrap_or(true);
+                config_edit::set_flag(&config_path, "keyboard_screen", !on)
             }
             ID_START_OPENRGB => {
                 let on = Config::load(&config_path).map(|c| c.start_openrgb).unwrap_or(true);
