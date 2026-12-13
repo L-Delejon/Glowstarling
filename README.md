@@ -147,6 +147,16 @@ Built in:
 | `fire`, `aurora`, `lightning` | flames rising from the bottom, northern lights, a thunderstorm |
 | `super_saiyan` | a golden power-up aura streaming upward, surging, crackling with electricity |
 | `shadow_rise` | dark violet smoke and glowing eyes; the shadows gather, then rise in a burst of purple flame |
+| `hollow_purple` | a blue and a red orb drift together and collide into a purple sphere that tears across the board |
+| `water_to_sun` | rolling blue waves with foam crests that catch fire and turn into rings of orange and gold flame |
+| `drums_of_liberation` | a joyful heartbeat drum sending rubbery rings over cream and lavender clouds |
+| `one_for_all` | emerald veins spreading as the power climbs to 100%, then a white-green smash |
+| `sharingan` | a red eye whose three marks spin faster until they snap into a pinwheel; black flames creep in |
+| `field_of_flowers` | pale blue flowers opening and wilting across a green meadow, with the odd golden magic circle |
+| `mind_reader` | pink thought bubbles floating up and popping into sparkles, with wavy telepathy pulses |
+| `invincible_star` | a frantic rainbow strobe with racing twinkles that blinks and wears off, then starts again |
+| `frost_and_chaos` | frost crystals against swinging chains of fire, and a rage meter that floods it all red |
+| `silk_threads` | white threads whipping across a dark board, fading to crimson with red knots where they cross |
 | `police` | red and blue emergency lights |
 | `screen_ambience` | each device takes the colors of the part of the screen it sits under |
 | `audio_visualizer` | an equalizer that moves with whatever your PC is playing |
