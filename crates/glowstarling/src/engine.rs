@@ -348,6 +348,22 @@ fn kind_of(c: &Controller) -> &'static str {
 }
 
 impl Scene {
+    /// A scene that drives nothing: what's left when the effects can't be set up.
+    fn empty() -> Scene {
+        Scene {
+            devices: vec![],
+            groups: vec![],
+            takeovers: vec![],
+            all_static: true,
+            reads: vec![],
+            needs: Needs::default(),
+            key_map: KeyMap::default(),
+            inputs: InputState::default(),
+            rendered_once: true,
+            info: vec![],
+        }
+    }
+
     /// Whether game `id` needs reading: an effect reads it, or it may take over.
     fn reads_game(&self, id: &str) -> bool {
         self.reads.contains(&id) || self.takeovers.iter().any(|t| t.game.id == id)
@@ -571,241 +587,311 @@ fn apply_zone_sizes(cfg: &Config, client: &mut Client, controllers: &[Controller
 
 /// Runs the lighting loop until `control.quit` is set.
 pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Result<()> {
-    let mut cfg = Config::load_or_create(&config_path)?;
-    let mut was_off = false;
-    let mut white_was: Option<usize> = None;
-    let mut failed_was: Vec<FailedEffect> = Vec::new();
-    // The game whose lighting was showing, for the log.
-    let mut showing_was: Option<&'static GameInfo> = None;
-    let mut cfg_mtime = mtime(&config_path);
-    let mut fx_mtime = effects_mtime(&effects_dir);
-    let mut last_cfg_check = Instant::now();
-
-    let mut conn: Option<Connection> = None;
-    let mut scene: Option<Scene> = None;
-    let mut games = Games::all();
-    let mut inputs = Inputs::default();
-    let mut warned_waiting = false;
-    let mut last_connect_try: Option<Instant> = None;
-
-    let start = Instant::now();
-    let mut last_frame = start;
-
-    log!("Glowstarling running. Config: {}", config_path.display());
+    let mut engine = Engine::new(config_path, effects_dir, control)?;
+    log!("Glowstarling running. Config: {}", engine.config_path.display());
     while !control.quit.load(Ordering::Relaxed) {
         let frame_start = Instant::now();
-
-        // Reload the config when the file changes.
-        if frame_start.duration_since(last_cfg_check) >= CONFIG_CHECK_EVERY {
-            last_cfg_check = frame_start;
-            let fx = effects_mtime(&effects_dir);
-            if fx != fx_mtime {
-                fx_mtime = fx;
-                log!("Your effects changed; reloading them.");
-                scene = None;
-            }
-            let m = mtime(&config_path);
-            if m != cfg_mtime {
-                cfg_mtime = m;
-                match Config::load(&config_path) {
-                    Ok(new) => {
-                        let reconnect = new.openrgb != cfg.openrgb;
-                        cfg = new;
-                        scene = None;
-                        if reconnect {
-                            conn = None;
-                        }
-                        log!("Config reloaded.");
-                        control.update(|s| s.problem = None);
-                    }
-                    Err(e) => {
-                        log!("Config not reloaded, it has an error: {e:#}");
-                        control.update(|s| s.problem = Some("the config file has an error (see the log)".into()));
-                    }
-                }
-            }
-        }
-
-        // (Re)connect to OpenRGB.
-        if conn.is_none() && last_connect_try.is_none_or(|t| frame_start.duration_since(t) >= RECONNECT_EVERY) {
-            last_connect_try = Some(frame_start);
-            match connect(&cfg) {
-                Ok(c) => {
-                    log!(
-                        "Connected to OpenRGB at {} (protocol {}), {} device(s).",
-                        cfg.openrgb,
-                        c.client.protocol(),
-                        c.controllers.len()
-                    );
-                    let devices = c.controllers.len();
-                    control.update(|s| {
-                        s.connected = true;
-                        s.devices = devices;
-                    });
-                    conn = Some(c);
-                    scene = None;
-                    warned_waiting = false;
-                }
-                Err(e) => {
-                    if !warned_waiting {
-                        log!(
-                            "Waiting for OpenRGB at {} ({e}). Start OpenRGB and turn on its SDK server.",
-                            cfg.openrgb
-                        );
-                        warned_waiting = true;
-                    }
-                    control.update(|s| s.connected = false);
-                }
-            }
-        }
-
-        if let Some(c) = &mut conn {
-            match c.client.poll_device_list_changed() {
-                Ok(true) => {
-                    log!("OpenRGB's device list changed; reloading devices.");
-                    conn = None;
-                    scene = None;
-                    last_connect_try = None;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    log!("Lost the connection to OpenRGB: {e}");
-                    conn = None;
-                    scene = None;
-                }
-            }
-        }
-
-        if control.rebuild.swap(false, Ordering::Relaxed) {
-            scene = None;
-        }
-
-        if let (Some(c), None) = (&mut conn, &scene) {
-            match build_scene(&cfg, &c.controllers, &effects_dir) {
-                Ok(s) => {
-                    for g in &s.groups {
-                        let names: Vec<_> = g.devices.iter().map(|&d| s.devices[d].name.as_str()).collect();
-                        log!("  {} -> {}", g.effect.name, names.join(", "));
-                    }
-                    // Only devices Glowstarling drives are switched to software control.
-                    if let Err(e) = s.devices.iter().try_for_each(|d| c.client.set_custom_mode(d.index)) {
-                        log!("Lost the connection to OpenRGB: {e}");
-                        conn = None;
-                    } else {
-                        *control.layout.lock().unwrap_or_else(|e| e.into_inner()) = s.info.clone();
-                        inputs.set_needs(s.needs, s.key_map.clone());
-                        let effects = s.groups.iter().map(|g| g.effect.name.clone()).collect();
-                        let devices = s.devices.len();
-                        control.update(|st| {
-                            st.effects = effects;
-                            st.devices = devices;
-                            if st.problem.as_deref() == Some(EFFECT_PROBLEM) {
-                                st.problem = None;
-                            }
-                        });
-                        scene = Some(s);
-                    }
-                }
-                Err(e) => {
-                    log!("Could not set up effects: {e:#}");
-                    control.update(|s| s.problem = Some(EFFECT_PROBLEM.into()));
-                    // Wait for the next config change instead of retrying every frame.
-                    scene = Some(Scene {
-                        devices: vec![],
-                        groups: vec![],
-                        takeovers: vec![],
-                        all_static: true,
-                        reads: vec![],
-                        needs: Needs::default(),
-                        key_map: KeyMap::default(),
-                        inputs: InputState::default(),
-                        rendered_once: true,
-                        info: vec![],
-                    });
-                }
-            }
-        }
-
-        let mut idle = true;
-        let mut fps = cfg.fps;
-        if let (Some(c), Some(s)) = (&mut conn, &mut scene) {
-            let mut games_changed = false;
-            for g in games.iter_mut() {
-                if s.reads_game(g.info().id) && g.poll() {
-                    games_changed = true;
-                    g.log_changes();
-                }
-            }
-            // Every frame, so a rebuilt scene picks the variant up again too.
-            s.use_variants(&cfg, &effects_dir, &games);
-            if games_changed {
-                let playing = games
-                    .iter()
-                    .filter(|g| g.active())
-                    .map(|g| GameStatus { id: g.info().id, summary: g.summary(), variant: g.variant() })
-                    .collect();
-                control.update(|st| st.games = playing);
-            }
-            let showing = s.takeover(&games).map(|t| t.game);
-            if showing.map(|g| g.id) != showing_was.map(|g| g.id) {
-                match (showing, showing_was) {
-                    (Some(g), _) => log!("{} is in front: {} lighting on.", g.short_name, g.short_name),
-                    (None, Some(g)) => {
-                        // Why, so a flaky read shows apart from switching windows.
-                        let why = games.get_mut(g.id).map_or_else(String::new, |g| g.why_inactive());
-                        log!("Left {} ({why}): back to your effect.", g.short_name);
-                    }
-                    (None, None) => {}
-                }
-                showing_was = showing;
-            }
-            let away = control.locked.load(Ordering::Relaxed) || control.asleep.load(Ordering::Relaxed);
-            let off = control.lights_off.load(Ordering::Relaxed) || (away && cfg.off_while_away);
-            let animated = !off && s.animated(&games);
-            let white = control.white_slot(frame_start);
-            if animated || !s.rendered_once || games_changed || off != was_off || white != white_was {
-                let t = frame_start.duration_since(start).as_secs_f64();
-                let dt = frame_start.duration_since(last_frame).as_secs_f64();
-                if s.needs.any() {
-                    s.inputs.clone_from(inputs.update(frame_start));
-                }
-                s.render(t, dt, &games, if off { 0.0 } else { cfg.brightness });
-            }
-            let failed = s.failed();
-            if failed != failed_was {
-                control.update(|st| st.failed_effects.clone_from(&failed));
-                failed_was = failed;
-            }
-            if let Some(d) = white.and_then(|i| s.devices.get_mut(i)) {
-                let [r, g, b] = d.gain.map(|v| to_byte(v, cfg.brightness));
-                d.colors.fill(Color::new(r, g, b));
-            }
-            was_off = off;
-            white_was = white;
-            control.publish_colors(&s.devices, frame_start);
-            idle = !animated;
-            fps = s.fps(&games, cfg.fps);
-            match s.send(&mut c.client, frame_start) {
-                Ok(_) => control.dark.store(off, Ordering::Relaxed),
-                Err(e) => {
-                    log!("Lost the connection to OpenRGB: {e:#}");
-                    conn = None;
-                    scene = None;
-                }
-            }
-        }
-        if conn.is_none() {
-            control.update(|s| s.connected = false);
-        }
-        last_frame = frame_start;
-
-        let tick = if idle || conn.is_none() { IDLE_TICK } else { Duration::from_secs_f64(1.0 / fps as f64) };
+        let tick = engine.step(frame_start);
         if let Some(rest) = tick.checked_sub(frame_start.elapsed()) {
             std::thread::sleep(rest);
         }
     }
     log!("Glowstarling stopped.");
     Ok(())
+}
+
+/// What the last frame showed, to tell when something must be drawn again
+/// (or logged, or reported) even though no effect is animated.
+#[derive(Default)]
+struct Shown {
+    off: bool,
+    white: Option<usize>,
+    failed: Vec<FailedEffect>,
+    /// The game whose lighting was showing, for the log.
+    game: Option<&'static GameInfo>,
+}
+
+/// The running engine: one `step` per frame, each stage a method below.
+struct Engine<'a> {
+    control: &'a Control,
+    config_path: PathBuf,
+    effects_dir: PathBuf,
+    cfg: Config,
+    cfg_mtime: Option<SystemTime>,
+    fx_mtime: Option<SystemTime>,
+    last_cfg_check: Instant,
+    conn: Option<Connection>,
+    last_connect_try: Option<Instant>,
+    warned_waiting: bool,
+    /// Devices and effects for the config and devices now; `None` until set up
+    /// (again), which happens whenever either changes.
+    scene: Option<Scene>,
+    games: Games,
+    inputs: Inputs,
+    start: Instant,
+    last_frame: Instant,
+    shown: Shown,
+}
+
+impl<'a> Engine<'a> {
+    fn new(config_path: PathBuf, effects_dir: PathBuf, control: &'a Control) -> Result<Self> {
+        let now = Instant::now();
+        Ok(Engine {
+            control,
+            cfg: Config::load_or_create(&config_path)?,
+            cfg_mtime: mtime(&config_path),
+            fx_mtime: effects_mtime(&effects_dir),
+            config_path,
+            effects_dir,
+            last_cfg_check: now,
+            conn: None,
+            last_connect_try: None,
+            warned_waiting: false,
+            scene: None,
+            games: Games::all(),
+            inputs: Inputs::default(),
+            start: now,
+            last_frame: now,
+            shown: Shown::default(),
+        })
+    }
+
+    /// One turn of the loop. Returns how long until the next one.
+    fn step(&mut self, now: Instant) -> Duration {
+        self.reload_if_changed(now);
+        self.connect_if_needed(now);
+        self.watch_device_list();
+        if self.control.rebuild.swap(false, Ordering::Relaxed) {
+            self.scene = None;
+        }
+        self.set_up_scene();
+        let tick = self.frame(now);
+        if self.conn.is_none() {
+            self.control.update(|s| s.connected = false);
+        }
+        self.last_frame = now;
+        tick
+    }
+
+    /// Reloads the config, or the effects, when their files change.
+    fn reload_if_changed(&mut self, now: Instant) {
+        if now.duration_since(self.last_cfg_check) < CONFIG_CHECK_EVERY {
+            return;
+        }
+        self.last_cfg_check = now;
+        let fx = effects_mtime(&self.effects_dir);
+        if fx != self.fx_mtime {
+            self.fx_mtime = fx;
+            log!("Your effects changed; reloading them.");
+            self.scene = None;
+        }
+        let m = mtime(&self.config_path);
+        if m == self.cfg_mtime {
+            return;
+        }
+        self.cfg_mtime = m;
+        match Config::load(&self.config_path) {
+            Ok(new) => {
+                let reconnect = new.openrgb != self.cfg.openrgb;
+                self.cfg = new;
+                self.scene = None;
+                if reconnect {
+                    self.conn = None;
+                }
+                log!("Config reloaded.");
+                self.control.update(|s| s.problem = None);
+            }
+            Err(e) => {
+                log!("Config not reloaded, it has an error: {e:#}");
+                self.control.update(|s| s.problem = Some("the config file has an error (see the log)".into()));
+            }
+        }
+    }
+
+    /// Connects to OpenRGB when not connected, trying every few seconds.
+    fn connect_if_needed(&mut self, now: Instant) {
+        if self.conn.is_some() || self.last_connect_try.is_some_and(|t| now.duration_since(t) < RECONNECT_EVERY) {
+            return;
+        }
+        self.last_connect_try = Some(now);
+        match connect(&self.cfg) {
+            Ok(c) => {
+                log!(
+                    "Connected to OpenRGB at {} (protocol {}), {} device(s).",
+                    self.cfg.openrgb,
+                    c.client.protocol(),
+                    c.controllers.len()
+                );
+                let devices = c.controllers.len();
+                self.control.update(|s| {
+                    s.connected = true;
+                    s.devices = devices;
+                });
+                self.conn = Some(c);
+                self.scene = None;
+                self.warned_waiting = false;
+            }
+            Err(e) => {
+                if !self.warned_waiting {
+                    log!("Waiting for OpenRGB at {} ({e}). Start OpenRGB and turn on its SDK server.", self.cfg.openrgb);
+                    self.warned_waiting = true;
+                }
+                self.control.update(|s| s.connected = false);
+            }
+        }
+    }
+
+    /// Starts over when OpenRGB's devices change (one plugged in, for example).
+    fn watch_device_list(&mut self) {
+        let Some(c) = &mut self.conn else { return };
+        match c.client.poll_device_list_changed() {
+            Ok(true) => {
+                log!("OpenRGB's device list changed; reloading devices.");
+                self.conn = None;
+                self.scene = None;
+                self.last_connect_try = None; // right away
+            }
+            Ok(false) => {}
+            Err(e) => self.lose_connection(&format!("{e}")),
+        }
+    }
+
+    fn lose_connection(&mut self, why: &str) {
+        log!("Lost the connection to OpenRGB: {why}");
+        self.conn = None;
+        self.scene = None;
+    }
+
+    /// Sets up devices and effects, when connected and not set up yet.
+    fn set_up_scene(&mut self) {
+        let (Some(c), None) = (&mut self.conn, &self.scene) else { return };
+        let s = match build_scene(&self.cfg, &c.controllers, &self.effects_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                log!("Could not set up effects: {e:#}");
+                self.control.update(|s| s.problem = Some(EFFECT_PROBLEM.into()));
+                // Wait for the next config change instead of retrying every frame.
+                self.scene = Some(Scene::empty());
+                return;
+            }
+        };
+        for g in &s.groups {
+            let names: Vec<_> = g.devices.iter().map(|&d| s.devices[d].name.as_str()).collect();
+            log!("  {} -> {}", g.effect.name, names.join(", "));
+        }
+        // Only devices Glowstarling drives are switched to software control.
+        if let Err(e) = s.devices.iter().try_for_each(|d| c.client.set_custom_mode(d.index)) {
+            self.lose_connection(&format!("{e}"));
+            return;
+        }
+        *self.control.layout.lock().unwrap_or_else(|e| e.into_inner()) = s.info.clone();
+        self.inputs.set_needs(s.needs, s.key_map.clone());
+        let effects = s.groups.iter().map(|g| g.effect.name.clone()).collect();
+        let devices = s.devices.len();
+        self.control.update(|st| {
+            st.effects = effects;
+            st.devices = devices;
+            if st.problem.as_deref() == Some(EFFECT_PROBLEM) {
+                st.problem = None;
+            }
+        });
+        self.scene = Some(s);
+    }
+
+    /// Draws and sends a frame, when connected and set up. Returns how long
+    /// until the next one: a frame at the effects' rate while they animate,
+    /// otherwise a slow tick that only watches for changes.
+    fn frame(&mut self, now: Instant) -> Duration {
+        let (mut conn, mut s) = match (self.conn.take(), self.scene.take()) {
+            (Some(c), Some(s)) => (c, s),
+            (c, s) => {
+                (self.conn, self.scene) = (c, s);
+                return IDLE_TICK;
+            }
+        };
+        let games_changed = self.poll_games(&mut s);
+        self.log_takeover(&s);
+
+        let control = self.control;
+        let away = control.locked.load(Ordering::Relaxed) || control.asleep.load(Ordering::Relaxed);
+        let off = control.lights_off.load(Ordering::Relaxed) || (away && self.cfg.off_while_away);
+        let animated = !off && s.animated(&self.games);
+        let white = control.white_slot(now);
+        let shown = &mut self.shown;
+        if animated || !s.rendered_once || games_changed || off != shown.off || white != shown.white {
+            let t = now.duration_since(self.start).as_secs_f64();
+            let dt = now.duration_since(self.last_frame).as_secs_f64();
+            if s.needs.any() {
+                s.inputs.clone_from(self.inputs.update(now));
+            }
+            s.render(t, dt, &self.games, if off { 0.0 } else { self.cfg.brightness });
+        }
+        let failed = s.failed();
+        if failed != shown.failed {
+            control.update(|st| st.failed_effects.clone_from(&failed));
+            shown.failed = failed;
+        }
+        if let Some(d) = white.and_then(|i| s.devices.get_mut(i)) {
+            let [r, g, b] = d.gain.map(|v| to_byte(v, self.cfg.brightness));
+            d.colors.fill(Color::new(r, g, b));
+        }
+        shown.off = off;
+        shown.white = white;
+        control.publish_colors(&s.devices, now);
+
+        let fps = s.fps(&self.games, self.cfg.fps);
+        match s.send(&mut conn.client, now) {
+            Ok(_) => control.dark.store(off, Ordering::Relaxed),
+            Err(e) => {
+                log!("Lost the connection to OpenRGB: {e:#}");
+                return IDLE_TICK; // conn and scene stay dropped
+            }
+        }
+        (self.conn, self.scene) = (Some(conn), Some(s));
+        if animated { Duration::from_secs_f64(1.0 / fps as f64) } else { IDLE_TICK }
+    }
+
+    /// Reads the games the scene needs, and loads the effect settings for the
+    /// variant (WoW class) being played. Returns whether any game changed.
+    fn poll_games(&mut self, s: &mut Scene) -> bool {
+        let mut changed = false;
+        for g in self.games.iter_mut() {
+            if s.reads_game(g.info().id) && g.poll() {
+                changed = true;
+                g.log_changes();
+            }
+        }
+        // Every frame, so a rebuilt scene picks the variant up again too.
+        s.use_variants(&self.cfg, &self.effects_dir, &self.games);
+        if changed {
+            let playing = self
+                .games
+                .iter()
+                .filter(|g| g.active())
+                .map(|g| GameStatus { id: g.info().id, summary: g.summary(), variant: g.variant() })
+                .collect();
+            self.control.update(|st| st.games = playing);
+        }
+        changed
+    }
+
+    /// Logs when a game's lighting takes over, or hands back.
+    fn log_takeover(&mut self, s: &Scene) {
+        let showing = s.takeover(&self.games).map(|t| t.game);
+        if showing.map(|g| g.id) == self.shown.game.map(|g| g.id) {
+            return;
+        }
+        match (showing, self.shown.game) {
+            (Some(g), _) => log!("{} is in front: {} lighting on.", g.short_name, g.short_name),
+            (None, Some(g)) => {
+                // Why, so a flaky read shows apart from switching windows.
+                let why = self.games.get_mut(g.id).map_or_else(String::new, |g| g.why_inactive());
+                log!("Left {} ({why}): back to your effect.", g.short_name);
+            }
+            (None, None) => {}
+        }
+        self.shown.game = showing;
+    }
 }
 
 #[cfg(test)]
@@ -1192,6 +1278,96 @@ ambient = 0.2",
         assert_eq!(short_error("[string \"unclosed"), "[string \"unclosed");
         let long = "x".repeat(500);
         assert_eq!(short_error(&long).chars().count(), 303);
+    }
+
+    /// A folder of its own for each test, removed when it ends.
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> TempDir {
+            let dir = std::env::temp_dir().join(format!("glowstarling-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("effects")).unwrap();
+            TempDir(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Writes `text` to `path`, a minute later than `t` as far as the engine can tell.
+    fn write_later(path: &Path, text: &str, t: SystemTime) {
+        std::fs::write(path, text).unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(t + Duration::from_secs(60)).unwrap();
+    }
+
+    #[test]
+    fn config_and_effect_changes_are_picked_up() {
+        let dir = TempDir::new("reload-test");
+        let config = dir.0.join("config.toml");
+        let control = Control::default();
+        let mut e = Engine::new(config.clone(), dir.0.join("effects"), &control).unwrap();
+        let start = e.last_cfg_check;
+        let later = |n: u32| start + CONFIG_CHECK_EVERY * n;
+        let t0 = mtime(&config).unwrap();
+
+        // A new config is loaded, and the effects are set up again with it.
+        e.scene = Some(Scene::empty());
+        write_later(&config, "fps = 12\n", t0);
+        let check = later(1);
+        e.reload_if_changed(check - Duration::from_millis(1));
+        assert!(e.scene.is_some() && e.cfg.fps != 12, "not checked again so soon");
+        e.reload_if_changed(check);
+        assert_eq!(e.cfg.fps, 12);
+        assert!(e.scene.is_none());
+
+        // A broken one is kept out, and said so.
+        e.scene = Some(Scene::empty());
+        write_later(&config, "fps = [oops", t0 + Duration::from_secs(60));
+        e.reload_if_changed(later(2));
+        assert_eq!(e.cfg.fps, 12);
+        assert!(e.scene.is_some());
+        assert!(control.status().problem.is_some_and(|p| p.contains("config file")));
+        // Fixed again: loaded, and the problem goes away.
+        write_later(&config, "fps = 20\n", t0 + Duration::from_secs(120));
+        e.reload_if_changed(later(3));
+        assert_eq!((e.cfg.fps, control.status().problem), (20, None));
+
+        // A changed effect file sets the effects up again.
+        e.scene = Some(Scene::empty());
+        write_later(&dir.0.join("effects").join("mine.lua"), "-- mine", t0 + Duration::from_secs(180));
+        e.reload_if_changed(later(4));
+        assert!(e.scene.is_none());
+        // Nothing changed: nothing happens.
+        e.scene = Some(Scene::empty());
+        e.reload_if_changed(later(5));
+        assert!(e.scene.is_some());
+    }
+
+    #[test]
+    fn waits_for_openrgb_and_retries_now_and_then() {
+        let dir = TempDir::new("connect-test");
+        let config = dir.0.join("config.toml");
+        // An address nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(&config, format!("openrgb = \"127.0.0.1:{port}\"\n")).unwrap();
+        let control = Control::default();
+        control.update(|s| s.connected = true);
+        let mut e = Engine::new(config, dir.0.join("effects"), &control).unwrap();
+
+        let now = Instant::now();
+        let tick = e.step(now);
+        assert!(e.conn.is_none() && e.scene.is_none());
+        assert!(!control.status().connected);
+        assert!(e.warned_waiting, "said once in the log");
+        assert_eq!(tick, IDLE_TICK, "no frames without OpenRGB");
+        // Not tried again right away, then tried again.
+        e.connect_if_needed(now + RECONNECT_EVERY / 2);
+        assert_eq!(e.last_connect_try, Some(now));
+        e.connect_if_needed(now + RECONNECT_EVERY);
+        assert_eq!(e.last_connect_try, Some(now + RECONNECT_EVERY));
     }
 
     #[test]
