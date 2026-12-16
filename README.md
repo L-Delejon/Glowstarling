@@ -15,7 +15,7 @@ works with every device OpenRGB supports.
 |---|---|---|
 | Rainbow wave, 30 fps | under 1% of one CPU core | 12 MB |
 
-The tray app is a 1.9 MB executable. The settings window is shown by WebView2, which comes with
+The tray app is a 2 MB executable. The settings window is shown by WebView2, which comes with
 Windows 11, and only runs while the window is open: close it and it's gone.
 
 ## Getting started
@@ -40,7 +40,8 @@ Windows 11, and only runs while the window is open: close it and it's gone.
    **Update to Glowstarling X** (the notification, or the tray menu) installs it
    when you click. The download must be
    exactly the file listed on this project's GitHub release (same name, size and
-   SHA-256 checksum) or it is refused. You can also run a newer setup yourself.
+   SHA-256 checksum) and signed with the project's release key, which is kept
+   offline and never on GitHub, or it is refused. You can also run a newer setup yourself.
 
    For scripts: `Glowstarling-Setup.exe --quiet` installs without asking.
 

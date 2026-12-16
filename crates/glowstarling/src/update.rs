@@ -2,9 +2,11 @@
 //! installer when you choose to update.
 //!
 //! The installer is only taken from this project's own releases on GitHub, and
-//! only if it is exactly the file GitHub lists: the same name, size and SHA-256
-//! checksum. Anything else is refused, and the tray app offers the release page
-//! instead. Nothing is downloaded until you click to update.
+//! only if it is exactly the file GitHub lists (the same name, size and SHA-256
+//! checksum) and it carries a signature made with the project's release key,
+//! which never leaves the maintainer's PC. So even someone who takes over the
+//! GitHub account can't push an installer to everyone: without the key, their
+//! release is refused and the tray app offers the release page instead.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,18 @@ const LATEST_RELEASE: &str = "https://api.github.com/repos/L-Delejon/Glowstarlin
 const DOWNLOADS: &str = "https://github.com/L-Delejon/Glowstarling/releases/download/";
 /// More than any installer would be: a bigger answer is refused.
 const MAX_INSTALLER: u64 = 64 << 20;
+/// A signature file is 128 hex digits and maybe a line break.
+const MAX_SIGNATURE: u64 = 1024;
+
+/// The public halves of the keys releases are signed with (ed25519). An
+/// installer must be signed by one of them. To move to a new key, release a
+/// version that lists both, signed with the old one, then sign with the new.
+pub const RELEASE_KEYS: &[[u8; 32]] = &[RELEASE_KEY_1];
+/// Made 2026-12-16 with `glowstarling-sign new-key`.
+const RELEASE_KEY_1: [u8; 32] = [
+    0x12, 0xd6, 0x7a, 0x02, 0x07, 0xde, 0xc6, 0xb5, 0x8c, 0x8f, 0x90, 0xa3, 0xa8, 0xbe, 0xe0, 0xc9, 0xb1, 0xa6, 0x2f, 0x35,
+    0xd1, 0x21, 0xb2, 0x75, 0x64, 0x32, 0x8a, 0x5b, 0x82, 0xf9, 0xb5, 0x30,
+];
 
 /// A release newer than the one running.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +47,8 @@ pub struct Installer {
     pub url: String,
     pub size: u64,
     pub sha256: [u8; 32],
+    /// Its signature file, `<name>.sig`, next to it in the release.
+    pub signature_url: String,
 }
 
 /// The latest release, if it is newer than `current`.
@@ -55,19 +71,28 @@ fn newer_release(body: &str, current: &str) -> Result<Option<Update>> {
 }
 
 /// The release's `Glowstarling-Setup-<version>.exe`, if it is one of this
-/// project's release files and GitHub gives its checksum.
+/// project's release files, GitHub gives its checksum and its signature file
+/// is there too.
 fn installer_of(release: &serde_json::Value, version: &str) -> Option<Installer> {
+    fn url_of<'a>(a: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+        a["browser_download_url"].as_str().filter(|u| u.starts_with(DOWNLOADS) && u.ends_with(&format!("/{name}")))
+    }
     let name = format!("Glowstarling-Setup-{version}.exe");
-    let asset = release["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(&name))?;
-    let url = asset["browser_download_url"].as_str().filter(|u| u.starts_with(DOWNLOADS) && u.ends_with(&name))?;
-    let size = asset["size"].as_u64().filter(|&s| s > 0 && s <= MAX_INSTALLER)?;
-    let hex = asset["digest"].as_str()?.strip_prefix("sha256:")?;
-    Some(Installer { name, url: url.to_string(), size, sha256: parse_hex(hex)? })
+    let assets = release["assets"].as_array()?;
+    let asset = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name));
+    let exe = asset(&name)?;
+    let url = url_of(exe, &name)?;
+    let size = exe["size"].as_u64().filter(|&s| s > 0 && s <= MAX_INSTALLER)?;
+    let hex = exe["digest"].as_str()?.strip_prefix("sha256:")?;
+    let sig_name = format!("{name}.sig");
+    let signature_url = url_of(asset(&sig_name)?, &sig_name)?.to_string();
+    Some(Installer { url: url.to_string(), size, sha256: parse_hex(hex)?, signature_url, name })
 }
 
-fn parse_hex(hex: &str) -> Option<[u8; 32]> {
-    let mut out = [0u8; 32];
-    if hex.len() != 64 || !hex.is_ascii() {
+/// Hex text (like a checksum or a signature) as `N` bytes.
+pub fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let mut out = [0u8; N];
+    if hex.len() != N * 2 || !hex.is_ascii() {
         return None;
     }
     for (i, b) in out.iter_mut().enumerate() {
@@ -77,26 +102,59 @@ fn parse_hex(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// Downloads `installer` into `dir` and returns where it is, once it has been
-/// checked to be exactly the file GitHub lists.
+/// checked to be exactly the file GitHub lists, signed with a release key.
 pub fn download(installer: &Installer, dir: &Path) -> Result<PathBuf> {
-    ensure!(installer.url.starts_with(DOWNLOADS), "not one of Glowstarling's releases: {}", installer.url);
+    for url in [&installer.url, &installer.signature_url] {
+        ensure!(url.starts_with(DOWNLOADS), "not one of Glowstarling's releases: {url}");
+    }
+    let signature = fetch(&installer.signature_url, "application/octet-stream", MAX_SIGNATURE)?;
     let bytes = fetch(&installer.url, "application/octet-stream", installer.size + 1)?;
-    verify(&bytes, installer)?;
+    verify(&bytes, installer, &signature, RELEASE_KEYS)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(&installer.name);
     std::fs::write(&path, &bytes).with_context(|| format!("saving {}", path.display()))?;
     Ok(path)
 }
 
-fn verify(bytes: &[u8], installer: &Installer) -> Result<()> {
+fn verify(bytes: &[u8], installer: &Installer, signature: &[u8], keys: &[[u8; 32]]) -> Result<()> {
     ensure!(
         bytes.len() as u64 == installer.size,
         "the download is {} bytes, GitHub lists {}: refused",
         bytes.len(),
         installer.size
     );
-    ensure!(sha256(bytes)? == installer.sha256, "the download's checksum doesn't match GitHub's: refused");
+    let sha256 = sha256(bytes)?;
+    ensure!(sha256 == installer.sha256, "the download's checksum doesn't match GitHub's: refused");
+    let signature = std::str::from_utf8(signature).ok().and_then(|s| parse_hex::<64>(s.trim()));
+    let signature = signature.context("the update's signature file is unreadable: refused")?;
+    ensure!(
+        is_signed(&signed_message(&installer.name, &sha256), &signature, keys),
+        "the update isn't signed with Glowstarling's release key: refused"
+    );
     Ok(())
+}
+
+/// What a release signature covers: the installer's name, which holds its
+/// version (so an older installer can't pass for a newer one), and its checksum.
+pub fn signed_message(name: &str, sha256: &[u8; 32]) -> Vec<u8> {
+    let mut m = format!("Glowstarling installer v1\n{name}\n").into_bytes();
+    m.extend_from_slice(sha256);
+    m
+}
+
+/// The message to sign for the installer file at `path`.
+pub fn message_for_file(path: &Path) -> Result<Vec<u8>> {
+    let name = path.file_name().and_then(|n| n.to_str()).context("the installer has no file name")?;
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(signed_message(name, &sha256(&bytes)?))
+}
+
+/// Whether `signature` over `message` was made with one of `keys`.
+pub fn is_signed(message: &[u8], signature: &[u8; 64], keys: &[[u8; 32]]) -> bool {
+    let signature = ed25519_dalek::Signature::from_bytes(signature);
+    keys.iter().any(|k| {
+        ed25519_dalek::VerifyingKey::from_bytes(k).is_ok_and(|k| k.verify_strict(message, &signature).is_ok())
+    })
 }
 
 #[cfg(windows)]
@@ -245,42 +303,95 @@ mod tests {
     }
 
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const BASE: &str = "https://github.com/L-Delejon/Glowstarling/releases/download/v0.4.0/";
 
-    fn release(name: &str, url: &str, size: u64, digest: &str) -> String {
+    fn asset(name: &str, url: &str, size: u64, digest: &str) -> String {
+        format!(r#"{{"name":"{name}","browser_download_url":"{url}","size":{size},"digest":"{digest}"}}"#)
+    }
+
+    fn release(assets: &[String]) -> String {
         format!(
             r#"{{"tag_name":"v0.4.0","html_url":"https://github.com/L-Delejon/Glowstarling/releases/tag/v0.4.0",
-            "assets":[{{"name":"notes.txt","size":3}},{{"name":"{name}","browser_download_url":"{url}","size":{size},"digest":"{digest}"}}]}}"#
+            "assets":[{{"name":"notes.txt","size":3}},{}]}}"#,
+            assets.join(",")
         )
+    }
+
+    fn exe(url: &str, size: u64, digest: &str) -> String {
+        asset("Glowstarling-Setup-0.4.0.exe", url, size, digest)
+    }
+
+    fn sig() -> String {
+        let name = "Glowstarling-Setup-0.4.0.exe.sig";
+        asset(name, &format!("{BASE}{name}"), 129, "")
     }
 
     #[test]
     fn finds_the_installer_only_where_it_belongs() {
-        let good_url = "https://github.com/L-Delejon/Glowstarling/releases/download/v0.4.0/Glowstarling-Setup-0.4.0.exe";
+        let good_url = format!("{BASE}Glowstarling-Setup-0.4.0.exe");
         let digest = format!("sha256:{ABC_SHA256}");
-        let installer = |body: String| newer_release(&body, "0.3.0").unwrap().unwrap().installer;
-        let i = installer(release("Glowstarling-Setup-0.4.0.exe", good_url, 3, &digest)).expect("found");
-        assert_eq!((i.size, i.url.as_str()), (3, good_url));
+        let installer = |assets: &[String]| newer_release(&release(assets), "0.3.0").unwrap().unwrap().installer;
+        let i = installer(&[exe(&good_url, 3, &digest), sig()]).expect("found");
+        assert_eq!((i.size, i.url.as_str()), (3, good_url.as_str()));
         assert_eq!(i.sha256, parse_hex(ABC_SHA256).unwrap());
+        assert_eq!(i.signature_url, format!("{BASE}Glowstarling-Setup-0.4.0.exe.sig"));
 
-        // Somewhere else, another name, no checksum, an odd size: no installer.
+        // Somewhere else, another name, no checksum, an odd size, no signature: no installer.
         let elsewhere = "https://example.com/L-Delejon/Glowstarling/releases/download/v0.4.0/Glowstarling-Setup-0.4.0.exe";
-        assert_eq!(installer(release("Glowstarling-Setup-0.4.0.exe", elsewhere, 3, &digest)), None);
+        assert_eq!(installer(&[exe(elsewhere, 3, &digest), sig()]), None);
         let fork = "https://github.com/someone/Glowstarling/releases/download/v0.4.0/Glowstarling-Setup-0.4.0.exe";
-        assert_eq!(installer(release("Glowstarling-Setup-0.4.0.exe", fork, 3, &digest)), None);
-        assert_eq!(installer(release("Glowstarling-Setup-0.3.9.exe", good_url, 3, &digest)), None);
-        assert_eq!(installer(release("Glowstarling-Setup-0.4.0.exe", good_url, 3, "md5:abc")), None);
-        assert_eq!(installer(release("Glowstarling-Setup-0.4.0.exe", good_url, 1 << 40, &digest)), None);
+        assert_eq!(installer(&[exe(fork, 3, &digest), sig()]), None);
+        let older = asset("Glowstarling-Setup-0.3.9.exe", &good_url, 3, &digest);
+        assert_eq!(installer(&[older, sig()]), None);
+        assert_eq!(installer(&[exe(&good_url, 3, "md5:abc"), sig()]), None);
+        assert_eq!(installer(&[exe(&good_url, 1 << 40, &digest), sig()]), None);
+        assert_eq!(installer(&[exe(&good_url, 3, &digest)]), None, "unsigned");
+        let odd_sig = asset("Glowstarling-Setup-0.4.0.exe.sig", "https://example.com/x.sig", 129, "");
+        assert_eq!(installer(&[exe(&good_url, 3, &digest), odd_sig]), None);
         // An older release without checksums still shows up, with its page.
         let plain = r#"{"tag_name":"v0.4.0","html_url":"https://github.com/L-Delejon/Glowstarling/releases/tag/v0.4.0"}"#;
         assert_eq!(newer_release(plain, "0.3.0").unwrap().unwrap().installer, None);
     }
 
+    fn test_key(seed: u8) -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn sign(key: &ed25519_dalek::SigningKey, name: &str, sha256: &[u8; 32]) -> Vec<u8> {
+        use ed25519_dalek::Signer;
+        let sig = key.sign(&signed_message(name, sha256)).to_bytes();
+        let hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{hex}\r\n").into_bytes()
+    }
+
     #[test]
-    fn downloads_are_checked_byte_for_byte() {
-        let i = Installer { name: "x.exe".into(), url: DOWNLOADS.into(), size: 3, sha256: parse_hex(ABC_SHA256).unwrap() };
-        assert!(verify(b"abc", &i).is_ok());
-        assert!(verify(b"abd", &i).is_err(), "changed content");
-        assert!(verify(b"abcd", &i).is_err(), "changed size");
+    #[cfg(windows)]
+    fn downloads_are_checked_byte_for_byte_and_signed() {
+        let sha = parse_hex(ABC_SHA256).unwrap();
+        let name = "Glowstarling-Setup-0.4.0.exe";
+        let i = Installer { name: name.into(), url: DOWNLOADS.into(), size: 3, sha256: sha, signature_url: DOWNLOADS.into() };
+        let key = test_key(7);
+        let keys = [key.verifying_key().to_bytes()];
+        let good = sign(&key, name, &sha);
+        assert!(verify(b"abc", &i, &good, &keys).is_ok());
+        assert!(verify(b"abd", &i, &good, &keys).is_err(), "changed content");
+        assert!(verify(b"abcd", &i, &good, &keys).is_err(), "changed size");
+
+        // Someone else's key, another version's signature, a broken file: refused.
+        assert!(verify(b"abc", &i, &sign(&test_key(8), name, &sha), &keys).is_err(), "other key");
+        assert!(verify(b"abc", &i, &sign(&key, "Glowstarling-Setup-0.3.9.exe", &sha), &keys).is_err(), "other version");
+        assert!(verify(b"abc", &i, b"", &keys).is_err(), "empty");
+        assert!(verify(b"abc", &i, &good[..100], &keys).is_err(), "cut short");
+        // Any of the listed keys will do.
+        let both = [test_key(8).verifying_key().to_bytes(), keys[0]];
+        assert!(verify(b"abc", &i, &good, &both).is_ok());
+    }
+
+    #[test]
+    fn the_release_key_is_a_real_key() {
+        for k in RELEASE_KEYS {
+            assert!(ed25519_dalek::VerifyingKey::from_bytes(k).is_ok());
+        }
     }
 
     /// Against GitHub itself: the latest release's installer downloads and checks
