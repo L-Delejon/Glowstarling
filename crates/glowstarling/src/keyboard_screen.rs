@@ -1,6 +1,7 @@
-//! The little screen on keyboards like the SteelSeries Apex Pro: shows the song
-//! playing (title and artist), or else the game in front (WoW: class and whether
-//! you're in combat), or else the effect name.
+//! The little screen on keyboards like the SteelSeries Apex Pro. While a game is in
+//! front: frames per second and CPU and GPU temperatures (from MSI Afterburner, see
+//! `crate::game_stats`). Otherwise the song playing (title and artist), or else
+//! WoW's class and whether you're in combat, or else the effect name.
 //!
 //! OpenRGB can't draw on these screens, so the text goes through SteelSeries GG's
 //! GameSense server on this PC (its address is in GG's `coreProps.json`). Text too
@@ -52,9 +53,12 @@ pub fn run(control: Arc<Control>, config_path: PathBuf) {
                 || control.locked.load(Ordering::Relaxed)
                 || control.asleep.load(Ordering::Relaxed);
             lines = if setting.on() && !away {
-                Some(match media.playing() {
-                    Some(song) => (song.title, song.artist),
-                    None => idle_lines(&control),
+                Some(if let Some(stats) = crate::game_stats::read() {
+                    stats_lines(&stats)
+                } else if let Some(song) = media.playing() {
+                    (song.title, song.artist)
+                } else {
+                    idle_lines(&control)
                 })
             } else {
                 None
@@ -70,6 +74,13 @@ pub fn run(control: Arc<Control>, config_path: PathBuf) {
         std::thread::sleep(TICK);
     }
     gg.release();
+}
+
+/// "FPS 118" over "CPU 61° GPU 51°"; a temperature Afterburner doesn't share is left out.
+fn stats_lines(stats: &crate::game_stats::GameStats) -> (String, String) {
+    let temp = |label: &str, t: Option<f32>| t.map(|t| format!("{label} {:.0}°", t));
+    let temps: Vec<String> = [temp("CPU", stats.cpu_temp), temp("GPU", stats.gpu_temp)].into_iter().flatten().collect();
+    (format!("FPS {:.0}", stats.fps), temps.join(" "))
 }
 
 /// With no music: the game in front, or else the effect name.
@@ -445,6 +456,19 @@ mod tests {
         assert_eq!(game_lines(&game("warlock, in combat")), ("WoW - Warlock".into(), "In combat".into()));
         assert_eq!(game_lines(&game("death_knight, out of combat")), ("WoW - Death Knight".into(), "Out of combat".into()));
         assert_eq!(game_lines(&game("loading")), ("WoW".into(), "Loading".into()));
+    }
+
+    #[test]
+    fn game_stats_fit_the_screen() {
+        use crate::game_stats::GameStats;
+        let stats = GameStats { fps: 117.6, cpu_temp: Some(61.0), gpu_temp: Some(51.4) };
+        let (top, bottom) = stats_lines(&stats);
+        assert_eq!((top.as_str(), bottom.as_str()), ("FPS 118", "CPU 61° GPU 51°"));
+        assert!(bottom.chars().count() <= LINE_WIDTH);
+        let no_cpu = GameStats { cpu_temp: None, ..stats };
+        assert_eq!(stats_lines(&no_cpu).1, "GPU 51°");
+        let no_temps = GameStats { cpu_temp: None, gpu_temp: None, ..stats };
+        assert_eq!(stats_lines(&no_temps).1, "");
     }
 
     #[test]

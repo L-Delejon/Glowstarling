@@ -8,6 +8,7 @@ pub mod config;
 pub mod config_edit;
 pub mod effects;
 pub mod engine;
+pub mod game_stats;
 pub mod games;
 pub mod generator;
 pub mod inputs;

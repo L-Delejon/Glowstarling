@@ -55,11 +55,19 @@ Press **Ctrl+K** anywhere to jump to an effect, profile or page. Right-click the
 start with Windows, the settings file and the log (`%APPDATA%\Glowstarling\glowstarling.log`).
 
 **Keyboard screen:** on a SteelSeries keyboard with a screen (Apex Pro, Apex 7),
-Glowstarling shows the song playing (title and artist, from Spotify, a browser or any
-app in Windows' media controls). With no music, it shows WoW while you play (your
-class, and whether you're in combat), or else the effect name. Long text scrolls. It goes
-through SteelSeries GG, which must be running. Turn it off with **Song or effect on
-keyboard screen** in the tray menu (`keyboard_screen` in the settings file).
+Glowstarling shows:
+- while a game is in front: its frames per second, and your CPU and GPU temperatures.
+  This needs [MSI Afterburner](https://www.msi.com/Landing/afterburner) with RivaTuner
+  Statistics Server running, and **CPU temperature** and **GPU temperature** ticked
+  in Afterburner's monitoring settings;
+- otherwise, the song playing (title and artist, from Spotify, a browser or any app
+  in Windows' media controls);
+- with no music, WoW while you play it (your class, and whether you're in combat),
+  or else the effect name.
+
+Long text scrolls. It goes through SteelSeries GG, which must be running. Turn it off
+with **Song or effect on keyboard screen** in the tray menu (`keyboard_screen` in the
+settings file).
 
 The settings window talks to the tray app over 127.0.0.1 only, with a random key, so
 web pages can't change your settings. Without WebView2, the settings open in your
