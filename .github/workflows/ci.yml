@@ -1,0 +1,46 @@
+# Builds, tests and lints every push to main and every pull request, on
+# Windows (Glowstarling is a Windows app).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      # The installer (crates/setup) holds the programs built above, so it is
+      # linted with them in place; the release script builds it for real.
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        env:
+          GLOWSTARLING_BIN_DIR: ${{ github.workspace }}/target/debug
