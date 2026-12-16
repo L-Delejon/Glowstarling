@@ -131,6 +131,8 @@
   .fx.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
   .fx.broken .cover { filter: grayscale(1) brightness(.5); }
   .fx.broken span { color: var(--bad); }
+  .fxerr { background: #44272a; color: var(--bad); border-radius: 6px; padding: 10px 14px; margin-top: 14px; }
+  .fxerr pre { font: 12px Consolas, monospace; white-space: pre-wrap; color: var(--text); margin: 6px 0 10px; }
   .fxwrap { position: relative; display: flex; }
   .fxwrap > .fx { flex: 1; min-width: 0; }
   .fxdel { position: absolute; right: 12px; top: 12px; width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 6px;
@@ -249,6 +251,7 @@
       <section data-view="effects" hidden>
         <div class="card" id="paramsCard">
           <div class="top"><span class="cover" id="pcCover"></span><div class="grow"><h2 id="pcName"></h2><div class="hint" style="margin:2px 0 0">Now showing · changes apply right away</div></div></div>
+          <div class="fxerr" id="fxError" role="alert" hidden></div>
           <div class="group" id="params" style="margin-top:14px"></div>
         </div>
         <div class="chips" role="group" aria-label="Filter effects">
@@ -429,6 +432,7 @@ function renderHeader() {
   const s = $("status");
   const n = state.devices.filter(d => d.slot !== null).length;
   if (state.problem) { s.textContent = state.problem; s.className = "pill bad"; }
+  else if (state.failed.length) { s.textContent = `${state.failed[0].name} stopped after an error`; s.className = "pill bad"; }
   else if (!state.connected) { s.textContent = "Waiting for OpenRGB"; s.className = "pill bad"; }
   else { s.textContent = `Connected · ${n} devices`; s.className = "pill ok"; }
   const playing = state.games.find(g => g.status);
@@ -468,7 +472,36 @@ function renderEffect() {
   if (key !== renderedParams && !$("params").contains(document.activeElement)) { renderedParams = key; renderParams(); }
   const b = $("brightness");
   if (document.activeElement !== b) { b.value = Math.round(state.brightness * 100); $("bval").value = b.value + "%"; }
+  renderFailures();
   renderEffectGrid();
+}
+
+// Effects that stopped after an error while running: what went wrong, and a
+// way to start them again once the script is fixed.
+let renderedFailures = "";
+function renderFailures() {
+  const key = JSON.stringify(state.failed);
+  if (key === renderedFailures) return;
+  renderedFailures = key;
+  const box = $("fxError");
+  box.hidden = !state.failed.length;
+  box.replaceChildren(...state.failed.flatMap(f => {
+    const title = document.createElement("b");
+    title.textContent = `${f.name} stopped after an error`;
+    const msg = document.createElement("pre");
+    msg.textContent = f.error;
+    return [title, msg];
+  }));
+  if (!state.failed.length) return;
+  const hint = document.createElement("div");
+  hint.className = "hint";
+  hint.style.margin = "0 0 10px";
+  hint.textContent = "Its lights stay as they were. For your own effects, saving the file starts it again by itself.";
+  const again = document.createElement("button");
+  again.className = "small";
+  again.textContent = "Start it again";
+  again.onclick = () => send("/api/restart_effects", {});
+  box.append(hint, again);
 }
 
 const pickEffect = (id) => {
@@ -505,7 +538,7 @@ $("fxSearch").oninput = () => renderEffectGrid(true);
 
 function renderEffectGrid(force) {
   const q = $("fxSearch").value.trim().toLowerCase();
-  const key = JSON.stringify([state.effects, state.effect, fxFilter, q]);
+  const key = JSON.stringify([state.effects, state.effect, state.failed, fxFilter, q]);
   if (!force && key === renderedGrid) return;
   renderedGrid = key;
   const shown = state.effects.filter(e =>
@@ -514,16 +547,17 @@ function renderEffectGrid(force) {
   $("effectGrid").replaceChildren(...shown.map(e => {
     const b = document.createElement("button");
     const on = e.id === state.effect.name;
-    b.className = "fx" + (on ? " on" : "") + (e.error ? " broken" : "");
+    const failed = state.failed.find(f => f.id === e.id);
+    b.className = "fx" + (on ? " on" : "") + (e.error || failed ? " broken" : "");
     b.disabled = !!e.error;
-    b.title = e.error || (on ? "Showing now" : "Show " + e.name);
+    b.title = e.error || (failed && failed.error) || (on ? "Showing now" : "Show " + e.name);
     const cover = document.createElement("div");
     cover.className = "cover";
     cover.style.background = coverFor(e, on ? currentValues() : null);
     const name = document.createElement("b");
     name.textContent = e.name;
     const tag = document.createElement("span");
-    tag.textContent = e.error ? "Broken: see the log" : on ? "Showing now" : e.builtin ? (REACTS.has(e.id) ? "Reacts to you" : "Built-in")
+    tag.textContent = e.error ? "Broken: see the log" : failed ? "Stopped after an error" : on ? "Showing now" : e.builtin ? (REACTS.has(e.id) ? "Reacts to you" : "Built-in")
       : e.id === "generated" ? "Generated, not kept" : "Yours";
     b.append(cover, name, tag);
     b.onclick = () => { if (!on) pickEffect(e.id); };

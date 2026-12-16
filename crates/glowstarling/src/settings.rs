@@ -250,6 +250,11 @@ fn api(ctx: &Context_, req: &Request) -> Result<Value> {
             delete_effect(ctx, &id)?;
             Ok(json!({}))
         }
+        ("POST", "/api/restart_effects") => {
+            // Loads the effects again, so one that stopped after an error runs again.
+            ctx.control.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({}))
+        }
         ("POST", "/api/lights") => {
             let off = !body()?["on"].as_bool().unwrap_or(true);
             ctx.control.lights_off.store(off, std::sync::atomic::Ordering::Relaxed);
@@ -395,6 +400,7 @@ fn state(ctx: &Context_) -> Result<Value> {
         "lights_on": !ctx.control.lights_off.load(std::sync::atomic::Ordering::Relaxed),
         "connected": status.connected,
         "problem": status.problem,
+        "failed": status.failed_effects,
         "effects": effects,
         "patterns": generator::PATTERNS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
         "devices": ctx.control.layout(),

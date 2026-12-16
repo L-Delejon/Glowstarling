@@ -98,6 +98,11 @@ mod tray {
         updating: Arc<std::sync::atomic::AtomicBool>,
         /// A notification to show (title, text), from the updater.
         update_note: Arc<std::sync::Mutex<Option<(String, String)>>>,
+        /// Effects already announced as stopped after an error.
+        failed_shown: Vec<String>,
+        /// The last notification was about a stopped effect: clicking it opens
+        /// the settings instead of updating.
+        balloon_opens_settings: bool,
     }
 
     thread_local! {
@@ -212,6 +217,8 @@ mod tray {
                     update: start_update_checks(config::default_config_path()),
                     update_shown: None,
                     auto_tried: None,
+                    failed_shown: Vec::new(),
+                    balloon_opens_settings: false,
                     updating: Arc::default(),
                     update_note: Arc::new(std::sync::Mutex::new(just_updated.then(|| {
                         (
@@ -263,7 +270,8 @@ mod tray {
             WM_TRAY => {
                 let event = (lparam as u32) & 0xFFFF;
                 if event == NIN_BALLOONUSERCLICK {
-                    run_command(hwnd, ID_UPDATE);
+                    let settings = with_app(|app| app.balloon_opens_settings).unwrap_or(false);
+                    run_command(hwnd, if settings { ID_SETTINGS } else { ID_UPDATE });
                 } else if event == WM_RBUTTONUP {
                     show_menu(hwnd);
                 } else if event == WM_LBUTTONUP {
@@ -278,6 +286,7 @@ mod tray {
                     }
                     refresh_icon(app);
                     announce_update(app);
+                    announce_failures(app);
                     if app.control.status().connected {
                         app.waiting_for_openrgb = u32::MAX; // connected once: never start it ourselves
                     } else {
@@ -391,7 +400,8 @@ mod tray {
         if !app.icon_added {
             return;
         }
-        if let Some((title, text)) = app.update_note.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let note = app.update_note.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((title, text)) = note {
             balloon(app, &title, &text);
             return;
         }
@@ -425,7 +435,23 @@ mod tray {
         start_update(app, u);
     }
 
-    fn balloon(app: &App, title: &str, text: &str) {
+    /// One notification per effect that stopped after an error; clicking it
+    /// opens the settings, which show what went wrong.
+    fn announce_failures(app: &mut App) {
+        if !app.icon_added {
+            return;
+        }
+        let failed = app.control.status().failed_effects;
+        let new = failed.iter().find(|f| !app.failed_shown.contains(&f.id));
+        if let Some(f) = new {
+            balloon(app, "An effect stopped", &format!("{} stopped after an error. Click to see what went wrong.", f.name));
+            app.balloon_opens_settings = true;
+        }
+        app.failed_shown = failed.into_iter().map(|f| f.id).collect();
+    }
+
+    fn balloon(app: &mut App, title: &str, text: &str) {
+        app.balloon_opens_settings = false;
         let mut nid = icon_data(app);
         nid.uFlags = windows_sys::Win32::UI::Shell::NIF_INFO;
         nid.dwInfoFlags = windows_sys::Win32::UI::Shell::NIIF_INFO;
@@ -515,6 +541,8 @@ mod tray {
         let mut tip = String::from("Glowstarling: ");
         if let Some(p) = &status.problem {
             tip.push_str(p);
+        } else if let Some(f) = status.failed_effects.first() {
+            tip.push_str(&format!("{} stopped after an error (see Settings)", f.name));
         } else if !status.connected {
             tip.push_str("waiting for OpenRGB");
         } else if off {

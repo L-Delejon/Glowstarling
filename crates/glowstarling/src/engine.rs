@@ -97,6 +97,18 @@ pub struct Status {
     pub games: Vec<GameStatus>,
     /// The last problem worth showing, cleared when things work again.
     pub problem: Option<String>,
+    /// Effects that stopped after an error while running. They start again
+    /// when the config or the effects folder changes, or on `rebuild`.
+    pub failed_effects: Vec<FailedEffect>,
+}
+
+/// An effect that stopped after an error, as the tray and settings page show it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct FailedEffect {
+    pub id: String,
+    pub name: String,
+    /// What went wrong, with the line in the script (`fire:12: ...`).
+    pub error: String,
 }
 
 impl Control {
@@ -168,7 +180,8 @@ struct Device {
 struct Group {
     effect: Effect,
     devices: Vec<usize>,
-    failed: bool,
+    /// Why the effect stopped, once it failed: it isn't run again.
+    error: Option<String>,
 }
 
 struct Takeover {
@@ -287,7 +300,7 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
     for (eref, members) in groups {
         let src = effects::find(effects_dir, &eref.name)?;
         let effect = Effect::load(&src, &eref.params)?;
-        built.push(Group { effect, devices: members, failed: false });
+        built.push(Group { effect, devices: members, error: None });
     }
 
     let mut reads: Vec<&'static str> = Vec::new();
@@ -306,7 +319,7 @@ fn build_scene(cfg: &Config, controllers: &[Controller], effects_dir: &Path) -> 
         if gc.enabled && gc.takeover && !showing_already && !devices.is_empty() {
             let src = effects::find(effects_dir, game.effect)?;
             let effect = Effect::load(&src, &gc.params_for(game, ""))?;
-            let group = Group { effect, devices: (0..devices.len()).collect(), failed: false };
+            let group = Group { effect, devices: (0..devices.len()).collect(), error: None };
             takeovers.push(Takeover { game, group, variant: "" });
         }
     }
@@ -363,7 +376,7 @@ impl Scene {
                 Ok(effect) => {
                     log!("{name}: using the settings for {variant}.");
                     t.group.effect = effect;
-                    t.group.failed = false;
+                    t.group.error = None;
                 }
                 Err(e) => log!("{name}: could not load the settings for {variant}: {e:#}"),
             }
@@ -373,7 +386,7 @@ impl Scene {
     /// The game whose effect is showing instead of the normal effects: the first
     /// one being played.
     fn takeover(&self, games: &Games) -> Option<&Takeover> {
-        self.takeovers.iter().find(|t| !t.group.failed && games.active(t.game.id))
+        self.takeovers.iter().find(|t| t.group.error.is_none() && games.active(t.game.id))
     }
 
     /// Frames per second needed now: the fastest effect showing, at most `max`.
@@ -388,6 +401,17 @@ impl Scene {
     /// Whether colors change from frame to frame right now.
     fn animated(&self, games: &Games) -> bool {
         !self.all_static || !self.reads.is_empty() || self.takeover(games).is_some()
+    }
+
+    /// The effects that stopped after an error.
+    fn failed(&self) -> Vec<FailedEffect> {
+        let groups = self.groups.iter().chain(self.takeovers.iter().map(|t| &t.group));
+        groups
+            .filter_map(|g| {
+                let error = g.error.as_ref()?;
+                Some(FailedEffect { id: g.effect.id.clone(), name: g.effect.name.clone(), error: error.clone() })
+            })
+            .collect()
     }
 
     fn render(&mut self, t: f64, dt: f64, games: &Games, brightness: f32) {
@@ -440,7 +464,7 @@ fn render_group(
     inputs: &InputState,
     brightness: f32,
 ) {
-    if g.failed {
+    if g.error.is_some() {
         return;
     }
     let result = (|| -> Result<()> {
@@ -466,8 +490,21 @@ fn render_group(
     })();
     if let Err(e) = result {
         log!("Effect {:?} stopped after an error: {e:#}", g.effect.name);
-        g.failed = true;
+        g.error = Some(short_error(&format!("{e:#}")));
     }
+}
+
+/// An effect's error for showing: without Lua's stack traceback, with script
+/// names as `fire:12` instead of `[string "fire"]:12`, and not too long.
+fn short_error(e: &str) -> String {
+    let mut e = e.split("\nstack traceback").next().unwrap_or(e).trim().to_string();
+    while let Some(start) = e.find("[string \"")
+        && let Some(len) = e[start + 9..].find("\"]")
+    {
+        let name = e[start + 9..start + 9 + len].to_string();
+        e.replace_range(start..start + 9 + len + 2, &name);
+    }
+    if e.chars().count() > 300 { e.chars().take(300).chain("...".chars()).collect() } else { e.to_string() }
 }
 
 fn to_byte(v: f32, brightness: f32) -> u8 {
@@ -537,6 +574,7 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
     let mut cfg = Config::load_or_create(&config_path)?;
     let mut was_off = false;
     let mut white_was: Option<usize> = None;
+    let mut failed_was: Vec<FailedEffect> = Vec::new();
     // The game whose lighting was showing, for the log.
     let mut showing_was: Option<&'static GameInfo> = None;
     let mut cfg_mtime = mtime(&config_path);
@@ -732,6 +770,11 @@ pub fn run(config_path: PathBuf, effects_dir: PathBuf, control: &Control) -> Res
                     s.inputs.clone_from(inputs.update(frame_start));
                 }
                 s.render(t, dt, &games, if off { 0.0 } else { cfg.brightness });
+            }
+            let failed = s.failed();
+            if failed != failed_was {
+                control.update(|st| st.failed_effects.clone_from(&failed));
+                failed_was = failed;
             }
             if let Some(d) = white.and_then(|i| s.devices.get_mut(i)) {
                 let [r, g, b] = d.gain.map(|v| to_byte(v, cfg.brightness));
@@ -1114,6 +1157,41 @@ ambient = 0.2",
         let warlock = glow(&mut s, 9);
         assert!(warlock * 2 < mage, "warlock dimmer ({warlock}) than mage ({mage})");
         assert_eq!(s.takeovers[0].variant, "warlock");
+    }
+
+    #[test]
+    fn an_effect_that_fails_while_running_is_reported() {
+        let dir = std::env::temp_dir().join(format!("glowstarling-crash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Runs once, then fails on the second frame.
+        let code = "effect = { name = \"Crash\" }\nlocal n = 0\nfunction frame() n = n + 1 end\n\
+                    function pixel()\n  if n > 1 then error(\"boom\") end\n  return 1, 0, 0\nend\n";
+        std::fs::write(dir.join("crash.lua"), code).unwrap();
+        let cfg: Config = toml::from_str("[effect]\nname = \"crash\"").unwrap();
+        let mut s = build_scene(&cfg, &[ctrl(0, "Fan Hub", 4)], &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        s.render(0.0, 0.0, &Games::none(), 1.0);
+        assert!(s.failed().is_empty());
+        assert_eq!(s.devices[0].colors[0], Color::new(255, 0, 0));
+        s.render(0.1, 0.1, &Games::none(), 1.0);
+        let failed = s.failed();
+        assert_eq!(failed.len(), 1);
+        assert_eq!((failed[0].id.as_str(), failed[0].name.as_str()), ("crash", "Crash"));
+        assert!(failed[0].error.contains("crash:5") && failed[0].error.contains("boom"), "{}", failed[0].error);
+        assert!(!failed[0].error.contains("stack traceback"));
+        // It isn't run again: the lights keep the last colors.
+        s.render(0.2, 0.1, &Games::none(), 1.0);
+        assert_eq!(s.failed(), failed);
+        assert_eq!(s.devices[0].colors[0], Color::new(255, 0, 0));
+    }
+
+    #[test]
+    fn effect_errors_are_shortened() {
+        assert_eq!(short_error("[string \"fire\"]:3: oops\nstack traceback:\n\t[C]: in ?"), "fire:3: oops");
+        assert_eq!(short_error("[string \"unclosed"), "[string \"unclosed");
+        let long = "x".repeat(500);
+        assert_eq!(short_error(&long).chars().count(), 303);
     }
 
     #[test]
