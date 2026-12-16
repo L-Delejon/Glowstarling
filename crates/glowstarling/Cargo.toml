@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "glowstarling-tray"
-path = "src/bin/tray.rs"
+path = "src/bin/tray/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
