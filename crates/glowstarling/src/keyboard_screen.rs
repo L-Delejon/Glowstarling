@@ -1,5 +1,6 @@
 //! The little screen on keyboards like the SteelSeries Apex Pro: shows the song
-//! playing (title and artist), or else the effect name.
+//! playing (title and artist), or else the game in front (WoW: class and whether
+//! you're in combat), or else the effect name.
 //!
 //! OpenRGB can't draw on these screens, so the text goes through SteelSeries GG's
 //! GameSense server on this PC (its address is in GG's `coreProps.json`). Text too
@@ -7,7 +8,7 @@
 //! the screen goes back to GG's own.
 
 use crate::config::Config;
-use crate::engine::Control;
+use crate::engine::{Control, GameStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,7 +34,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const GAME: &str = "GLOWSTARLING";
 const EVENT: &str = "SCREEN";
 
-/// Shows the song or effect on the keyboard's screen until `control.quit`.
+/// Shows the song, game or effect on the keyboard's screen until `control.quit`.
 /// Runs on a thread of its own.
 pub fn run(control: Arc<Control>, config_path: PathBuf) {
     let mut setting = Setting::new(config_path);
@@ -53,7 +54,7 @@ pub fn run(control: Arc<Control>, config_path: PathBuf) {
             lines = if setting.on() && !away {
                 Some(match media.playing() {
                     Some(song) => (song.title, song.artist),
-                    None => (effect_name(&control), String::new()),
+                    None => idle_lines(&control),
                 })
             } else {
                 None
@@ -71,8 +72,32 @@ pub fn run(control: Arc<Control>, config_path: PathBuf) {
     gg.release();
 }
 
-fn effect_name(control: &Control) -> String {
-    control.status().effects.into_iter().next().unwrap_or_else(|| "Glowstarling".into())
+/// With no music: the game in front, or else the effect name.
+fn idle_lines(control: &Control) -> (String, String) {
+    let status = control.status();
+    if let Some(game) = status.games.first() {
+        return game_lines(game);
+    }
+    (status.effects.into_iter().next().unwrap_or_else(|| "Glowstarling".into()), String::new())
+}
+
+/// "WoW - Warlock" over "In combat", from the game's summary ("warlock, in combat").
+fn game_lines(game: &GameStatus) -> (String, String) {
+    let name = crate::games::info(game.id).map_or(game.id, |g| g.short_name);
+    match game.summary.split_once(", ") {
+        Some((who, state)) => (format!("{name} - {}", words(who)), capitalized(state)),
+        None => (name.to_string(), capitalized(&game.summary)),
+    }
+}
+
+/// "death_knight" as "Death Knight".
+fn words(id: &str) -> String {
+    id.split(['_', ' ']).filter(|w| !w.is_empty()).map(capitalized).collect::<Vec<_>>().join(" ")
+}
+
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// `keyboard_screen` from the config file, read again when the file changes.
@@ -412,6 +437,14 @@ mod tests {
     fn letters_are_counted_not_bytes() {
         assert_eq!(window("Beyoncé", 0), "Beyoncé");
         assert_eq!(window("Sigur Rós — Hoppípolla", 0).chars().count(), LINE_WIDTH);
+    }
+
+    #[test]
+    fn the_game_shows_its_name_class_and_state() {
+        let game = |summary: &str| GameStatus { id: "wow", summary: summary.into(), variant: None };
+        assert_eq!(game_lines(&game("warlock, in combat")), ("WoW - Warlock".into(), "In combat".into()));
+        assert_eq!(game_lines(&game("death_knight, out of combat")), ("WoW - Death Knight".into(), "Out of combat".into()));
+        assert_eq!(game_lines(&game("loading")), ("WoW".into(), "Loading".into()));
     }
 
     #[test]

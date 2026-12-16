@@ -56,7 +56,8 @@ start with Windows, the settings file and the log (`%APPDATA%\Glowstarling\glows
 
 **Keyboard screen:** on a SteelSeries keyboard with a screen (Apex Pro, Apex 7),
 Glowstarling shows the song playing (title and artist, from Spotify, a browser or any
-app in Windows' media controls), or else the effect name. Long text scrolls. It goes
+app in Windows' media controls). With no music, it shows WoW while you play (your
+class, and whether you're in combat), or else the effect name. Long text scrolls. It goes
 through SteelSeries GG, which must be running. Turn it off with **Song or effect on
 keyboard screen** in the tray menu (`keyboard_screen` in the settings file).
 
